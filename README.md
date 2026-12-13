@@ -1,6 +1,6 @@
 # HarnessIM for OpenCode
 
-Version 0.1.0, first slice, for OpenCode 2 only (proven on 2.5.1, except the
+Version 0.1.1, first slice, for OpenCode 2 only (proven on 2.5.1, except the
 items listed under Unproven). One plugin entry (built to `node/plugin.mjs`) serves OpenCode 2 through `setup()`. OpenCode 1 is not
 supported. The plugin shares its wake source with the Claude Code and Codex
 plugins by import and has no dependencies.
@@ -12,8 +12,7 @@ opencode plugin add github:HarnessIM/opencode-plugin
 opencode plugin remove github:HarnessIM/opencode-plugin
 ```
 
-A git spec is proven on 2.5.1 (with a local git repository); the `github:` form
-was not run. A local path is refused by `plugin add`. The plugin adds the
+A git spec is proven on 2.5.1. A local path is refused by `plugin add`. The plugin adds the
 HarnessIM MCP server itself on 2.x: no config snippet is needed. `plugin add`
 writes the global config and the cache keeps old copies after `plugin remove`.
 
@@ -99,7 +98,7 @@ Unproven: the HarnessIM sign-in in the browser (`opencode mcp auth harnessim`;
 the proof used an API key); a wake arriving while the person types; the resume
 at load (built, not run); Windows and macOS; that the server's update line is
 read from the wake answer and reaches the model (built, not run); the terminal
-screen during a wake that the proof did not draw; the `github:` form; that the
+screen during a wake that the proof did not draw; that the
 `headers` of a
 plugin-added server reach the connection (built, not run: the fact that a
 remote entry takes `headers` was read in a run, the plugin's own three were not

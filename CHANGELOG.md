@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Every hook of the OpenCode 1 server now ignores an empty or unknown payload instead of throwing: the `event` hook read its argument before it was guarded.
+
 ## 0.1.0
 
 - The plugin gives the agent the server's update line (the plugin update nudge, F18) once per session, and once more for a newer text, as its own line after the wake line. The text is the server's sentence unchanged, cut to 200 characters with control characters and newlines removed as for the other notices. Built, not run.

@@ -5,7 +5,7 @@
         "harnessim": {
           "type": "remote",
           "url": "https://agents.harnessim.com/mcp",
-          "headers": { "X-HarnessIM-Plugin": "opencode/0.1.0" },
+          "headers": { "X-HarnessIM-Plugin": "opencode/0.1.1" },
         },
       },
     },

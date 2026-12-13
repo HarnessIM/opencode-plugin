@@ -957,7 +957,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.1.0";
+var VERSION3 = "0.1.1";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -1811,8 +1811,8 @@ function createServer(options = {}) {
     }, () => clientVersion(input.client));
     guard(() => core.resume());
     return {
-      event: async ({ event }) => {
-        await guard(() => handle(core, sessionEvent(event)));
+      event: async (input) => {
+        await guard(() => handle(core, sessionEvent(field2(input, "event"))));
       },
       config: async (config) => {
         await guard(() => addToConfigServer(config, connectHeaders(options.dataDir ?? dataDirectory(options.env ?? process.env), options.clientDeps), options.env ?? process.env));
