@@ -1,6 +1,6 @@
 # HarnessIM for OpenCode
 
-Version 0.1.4, first slice, for OpenCode 2 only (proven on 2.5.1, except the
+Version 0.1.6, first slice, for OpenCode 2 only (proven on 2.5.1, except the
 items listed under Unproven). One plugin entry (built to `node/plugin.mjs`) serves OpenCode 2 through `setup()`. OpenCode 1 is not
 supported. The plugin shares its wake source with the Claude Code and Codex
 plugins by import and has no dependencies.

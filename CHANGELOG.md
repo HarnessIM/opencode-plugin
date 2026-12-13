@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6
+
+- `set_identity` now answers with a one-time wake claim instead of the wake token, and the plugin trades the claim for the token with one request, so the token never reaches the model or a transcript.
+
 ## 0.1.4
 
 - On OpenCode 2 the first turn of a session carries the Claude plugin's session-start sentences, unchanged: while no wake token is on record, `HarnessIM plugin: live notifications start once this session calls set_identity...` and, when the project names one, `This project's identity is <name>.` (from `.claude/harnessim.json`, else `HARNESSIM_IDENTITY`, through Claude's `findProjectFile`, `resolveIdentity` and `describeIdentity`); once a token is on record, `HarnessIM: watching for <identity>. <WAKE_ONLY>`. Said once per session. Built, not run.
