@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.4
+
+- On OpenCode 2 the first turn of a session carries the Claude plugin's session-start sentences, unchanged: while no wake token is on record, `HarnessIM plugin: live notifications start once this session calls set_identity...` and, when the project names one, `This project's identity is <name>.` (from `.claude/harnessim.json`, else `HARNESSIM_IDENTITY`, through Claude's `findProjectFile`, `resolveIdentity` and `describeIdentity`); once a token is on record, `HarnessIM: watching for <identity>. <WAKE_ONLY>`. Said once per session. Built, not run.
+- The model name of the turn (the `context` event's `model.id`) reaches Claude's `modelNotice` sentence (`Pass model: "<name>" when you call set_identity...`), once per session and again when the model changes. Built, not run.
+
+## 0.1.3
+
+- Live delivery that has failed five checks in a row, or for three minutes, is said to the agent once with Claude Code's own sentence, and said once more when it is back (Claude's `downNotice` and `BACK_NOTICE`, unchanged), as lines before the next turn. The retry record `live_status` reads is kept. Built, not run.
+- The plugin writes Claude Code's `waiting.log` in its data folder (same file, line fields and size cap): one line per prompt hook, per `set_identity`, per wake send and per change of the wake check's outcome, with no token, prompt or message text. `HARNESSIM_DEBUG=prompts` also writes Claude's `prompts-debug.log` prompt trace. Built, not run.
+
 ## 0.1.2
 
 - The plugin's file lock now always gives up at its deadline: when its lock folder cannot be made or cannot be read, the hook ends with the "state lock busy" error instead of waiting forever.
