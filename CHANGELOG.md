@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- The plugin's file lock now always gives up at its deadline: when its lock folder cannot be made or cannot be read, the hook ends with the "state lock busy" error instead of waiting forever.
+
 ## 0.1.1
 
 - Every hook of the OpenCode 1 server now ignores an empty or unknown payload instead of throwing: the `event` hook read its argument before it was guarded.
