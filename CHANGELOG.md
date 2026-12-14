@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+
+- The permission relay now sends HarnessIM an id it accepts: OpenCode's `per_...` ids are sent with every character outside letters, digits and `-` turned into `-` (an id that still does not fit 8 to 64 characters becomes `per-` and a short hash of the real id), for the waiting post and the answer read. OpenCode still gets its own id for `ctx.permission.reply` and for the `permission.replied` match. Before this the server refused the post, so no Question reached the owner. The plugin log (`waiting.log`, event `PermissionRelay`) now has one line per outcome: `act=posted`, `act=refused http=<status>` or `act=refused error`, `act=replied allow_once`, `act=replied deny`, `act=reply_failed`, `act=gone`, `act=ended`, `act=max_wait`, never an id or a command. Built, not run.
+
 ## 0.1.10
 
 - A `set_identity` that hands back no wake claim or token no longer deletes a live wake token the session already holds for the same identity: the token is kept, the ended mark is cleared and the wake loop is started again (`SetIdentity rearmed` in the plugin log). A dead token, or a different identity, is dropped as before. A claim that could not be traded is logged as `rearmed:claim_failed` or `no_wake:claim_failed`. Built, not run.

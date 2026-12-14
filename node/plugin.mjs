@@ -479,7 +479,7 @@ class WakeClient {
   }
 }
 
-var VERSION = "0.16.36";
+var VERSION = "0.16.37";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -1192,7 +1192,7 @@ function rotate2(path) {
 import { homedir } from "node:os";
 import { join as join6 } from "node:path";
 
-var VERSION2 = "0.2.32";
+var VERSION2 = "0.2.33";
 var CLIENT_VERSION = `codex/${VERSION2}`;
 var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `harnessim` MCP server), not the apps connector's HarnessIM tools.";
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
@@ -1223,7 +1223,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.1.10";
+var VERSION3 = "0.1.11";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -2158,7 +2158,7 @@ function addToConfigServer(config, add, env) {
   server.headers = mergeHeaders(own, add);
 }
 
-import { randomBytes as randomBytes3 } from "node:crypto";
+import { createHash as createHash2, randomBytes as randomBytes3 } from "node:crypto";
 import { hostname } from "node:os";
 import { basename } from "node:path";
 
@@ -2325,6 +2325,15 @@ function replyFor(state) {
 function waitSeconds(deps) {
   return Math.min(answerWaitSeconds(deps), MAX_WAIT_S);
 }
+var SERVER_REQUEST_ID = /^[A-Za-z0-9-]{8,64}$/;
+function serverRequestId(id) {
+  if (SERVER_REQUEST_ID.test(id))
+    return id;
+  const mapped = id.replace(/[^A-Za-z0-9-]/g, "-");
+  if (SERVER_REQUEST_ID.test(mapped))
+    return mapped;
+  return `per-${createHash2("sha256").update(id).digest("hex").slice(0, 32)}`;
+}
 function replyOf(permission) {
   const reply = record2(permission)?.reply;
   if (typeof reply !== "function")
@@ -2337,15 +2346,27 @@ function createRelay(options) {
   const sleep = options.sleep ?? realSleep;
   const open = new Map;
   const clock = () => deps.now?.() ?? Date.now();
+  function say(sessionId, status) {
+    logLine(deps.dataDir, clock(), {
+      event: "PermissionRelay",
+      session: sessionId,
+      bound: true,
+      status
+    });
+  }
   async function post(wake, body, budgetMs) {
     const fetchImpl = deps.fetch ?? ((url, init) => fetch(url, init));
-    return withDeadline(budgetMs, undefined, async (signal) => {
+    return withDeadline(budgetMs, { ok: false, status: "error" }, async (signal) => {
       const { url, init } = waitingRequest(deps, wake, body);
       const response = await fetchImpl(url, { ...init, signal });
       if (!response.ok)
-        return;
+        return { ok: false, status: response.status };
       const answer = await response.json().catch(() => ({}));
-      return record2(answer) ?? {};
+      return {
+        ok: true,
+        status: response.status,
+        answers: (record2(answer) ?? {}).answers
+      };
     });
   }
   async function release(sessionId, requestId) {
@@ -2374,7 +2395,9 @@ function createRelay(options) {
         decision,
         ...decision === "reject" ? { message: DENY_MESSAGE } : {}
       });
+      say(asked.sessionId, decision === "once" ? "act=replied allow_once" : "act=replied deny");
     } catch {
+      say(asked.sessionId, "act=reply_failed");
       return;
     } finally {
       await release(asked.sessionId, asked.requestId);
@@ -2382,21 +2405,24 @@ function createRelay(options) {
   }
   async function poll(asked, entry, nonce, budgetMs) {
     const until = clock() + budgetMs;
+    const serverId = serverRequestId(asked.requestId);
     let waited = 0;
     while (!entry.abort.signal.aborted && waited < budgetMs && clock() < until) {
-      const decision = await readDecision(deps, asked.sessionId, asked.requestId, nonce);
+      const decision = await readDecision(deps, asked.sessionId, serverId, nonce);
       if (entry.abort.signal.aborted)
         return;
       if (decision?.state === "gone")
-        return;
+        return say(asked.sessionId, "act=gone");
       const choice = replyFor(decision?.state);
       if (choice !== undefined)
         return answer(asked, choice);
       if (decision !== undefined && decision.state !== "pending")
-        return;
+        return say(asked.sessionId, "act=ended");
       await sleep(DECISION_POLL_MS);
       waited += DECISION_POLL_MS;
     }
+    if (!entry.abort.signal.aborted)
+      say(asked.sessionId, "act=max_wait");
   }
   async function asked(found) {
     if (open.has(found.requestId))
@@ -2424,7 +2450,7 @@ function createRelay(options) {
     const project = basename(deps.cwd).slice(0, 100);
     const host = hostname().slice(0, 100);
     const request = {
-      id: found.requestId,
+      id: serverRequestId(found.requestId),
       nonce,
       tool: found.action.slice(0, 64),
       outside: false,
@@ -2441,6 +2467,7 @@ function createRelay(options) {
       summary,
       ...options.reply === undefined ? {} : { request }
     }, NOTICE_BUDGET_MS);
+    say(found.sessionId, told.ok ? "act=posted" : `act=refused ${told.status === "error" ? "error" : `http=${told.status}`}`);
     if (entry.abort.signal.aborted) {
       for (const other of open.values())
         if (other.sessionId === found.sessionId)
@@ -2448,7 +2475,7 @@ function createRelay(options) {
       await post(wakeRef, { waiting: false }, CLEAR_BUDGET_MS);
       return;
     }
-    if (options.reply === undefined || told?.answers !== true)
+    if (options.reply === undefined || told.answers !== true)
       return;
     await poll(found, entry, nonce, budgetS * 1000);
   }
