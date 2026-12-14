@@ -1217,7 +1217,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.1.7";
+var VERSION3 = "0.1.8";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -2141,6 +2141,318 @@ function addToConfigServer(config, add, env) {
   server.headers = mergeHeaders(own, add);
 }
 
+import { randomBytes as randomBytes3 } from "node:crypto";
+import { hostname } from "node:os";
+import { basename } from "node:path";
+
+import { createHash, randomBytes as randomBytes2, randomUUID as randomUUID2 } from "node:crypto";
+
+var COMMAND_TOOLS = new Set(["Bash", "PowerShell"]);
+
+var READ_TOOLS = new Set([
+  "check_notifications",
+  "get_attachment",
+  "get_context",
+  "get_pins",
+  "list_channels",
+  "list_identities",
+  "list_members",
+  "list_sessions",
+  "list_toolsets",
+  "live_status",
+  "page",
+  "question",
+  "read_channel_messages",
+  "read_new_messages",
+  "read_thread_replies",
+  "search_messages",
+  "skill",
+  "skills",
+  "status_history",
+  "tasks",
+  "tools_documentation"
+]);
+
+var SUMMARY_MAX2 = 80;
+var CLEAR_BUDGET_MS = 800;
+var NOTICE_BUDGET_MS = 5000;
+var ANSWER_WAIT_S = 570;
+var DECISION_POLL_MS = 3000;
+var DECISION_BUDGET_MS = 5000;
+var MIN_ANSWER_S = 15;
+function callHash(toolInput) {
+  const canonical = (value) => Array.isArray(value) ? value.map(canonical) : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, inner]) => [key, canonical(inner)])) : value;
+  return createHash("sha256").update(JSON.stringify(canonical(toolInput) ?? null)).digest("hex").slice(0, 16);
+}
+function redact(text) {
+  return text.replace(/\b([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/g, "$1=…").replace(/(--?[A-Za-z0-9_-]*(?:token|secret|passw(?:or)?d|key|auth)[A-Za-z0-9_-]*)(\s+)(\S+)/gi, "$1$2…").replace(/\b((?:proxy-)?authorization|cookie|x-api-key)\s*:\s*[^'"\n]*/gi, "$1: …").replace(/\b(bearer|basic)\s+[^\s'"…]+/gi, "$1 …").replace(/\b(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/g, "$1…@").replace(/\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|glpat|xox[abpros]|hk|wt|hst|AKIA|ASIA|AIza|ya29|eyJ)[-_.A-Za-z0-9]{8,}/g, "…").replace(/[A-Fa-f0-9]{24,}/g, "…").replace(/(?=[A-Za-z0-9+_-]*\d)(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{32,}={0,2}/g, "…");
+}
+function clip(text, max = SUMMARY_MAX2) {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`;
+}
+function waitingUrl(deps, wakeUrl) {
+  const base = wakeUrl ?? `${loadDepsConfig(deps).baseUrl}/wake`;
+  return `${base.replace(/\/+$/, "")}/waiting`;
+}
+function waitingRequest(deps, wake, body) {
+  return {
+    url: waitingUrl(deps, wake.url),
+    init: {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${wake.token}`,
+        "content-type": "application/json",
+        accept: "application/json",
+        "user-agent": `harnessim-claude-code-plugin/${VERSION}`,
+        [PLUGIN_HEADER]: VERSION
+      },
+      body: JSON.stringify(body)
+    }
+  };
+}
+function decisionUrl(deps, wakeUrl, request, nonce) {
+  const base = wakeUrl ?? `${loadDepsConfig(deps).baseUrl}/wake`;
+  return `${base.replace(/\/+$/, "")}/decision?request=${encodeURIComponent(request)}&nonce=${encodeURIComponent(nonce)}`;
+}
+var STATES = [
+  "pending",
+  "allow_once",
+  "allow_always",
+  "deny",
+  "answered",
+  "gone"
+];
+async function readDecision(deps, sessionId, request, nonce) {
+  const wake = loadState(deps.dataDir, sessionId).wake;
+  if (!wake || wake.dead)
+    return { state: "gone" };
+  const fetchImpl = deps.fetch ?? ((input, i) => fetch(input, i));
+  return withDeadline(DECISION_BUDGET_MS, undefined, async (signal) => {
+    const response = await fetchImpl(decisionUrl(deps, wake.url, request, nonce), {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${wake.token}`,
+        accept: "application/json",
+        "user-agent": `harnessim-claude-code-plugin/${VERSION}`,
+        [PLUGIN_HEADER]: VERSION
+      },
+      signal
+    });
+    if (response.status === 401)
+      return { state: "gone" };
+    if (!response.ok)
+      return;
+    const body = await response.json().catch(() => ({}));
+    if (typeof body.state !== "string" || !STATES.includes(body.state))
+      return;
+    return {
+      state: body.state,
+      ...body.rule === undefined ? {} : { rule: body.rule },
+      ...Array.isArray(body.choices) && body.choices.every((c) => typeof c === "string") ? { choices: body.choices } : {},
+      ...typeof body.comment === "string" ? { comment: body.comment } : {},
+      ...Array.isArray(body.attachments) ? { attachments: body.attachments } : {}
+    };
+  });
+}
+function answerWaitSeconds(deps) {
+  const raw = deps.env.HARNESSIM_ANSWER_WAIT_S;
+  if (raw === undefined || raw.trim() === "")
+    return ANSWER_WAIT_S;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 && value <= 590 ? value : ANSWER_WAIT_S;
+}
+var PLANNING_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
+var MAX_WAIT_S = 55;
+var DENY_MESSAGE = "Your person denied this from HarnessIM. Do not retry it; ask them what to do instead.";
+function record2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+}
+function text2(value) {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+function dataOf(event, type) {
+  const top = record2(event);
+  if (text2(top?.type) !== type)
+    return;
+  return record2(top?.data) ?? record2(top?.properties);
+}
+function askedOf(event) {
+  const data = dataOf(event, "permission.asked");
+  const requestId = text2(data?.id);
+  const sessionId = text2(data?.sessionID);
+  const action = text2(data?.action);
+  if (!requestId || !sessionId || !action)
+    return;
+  if (!SESSION_ID.test(requestId) || !SESSION_ID.test(sessionId))
+    return;
+  const resources = Array.isArray(data?.resources) ? data.resources.filter((item) => typeof item === "string") : [];
+  return { requestId, sessionId, action, resources };
+}
+function repliedOf(event) {
+  const data = dataOf(event, "permission.replied");
+  const requestId = text2(data?.requestID);
+  const sessionId = text2(data?.sessionID);
+  if (!requestId || !sessionId)
+    return;
+  return { requestId, sessionId };
+}
+function replyFor(state) {
+  if (state === "allow_once")
+    return "once";
+  if (state === "deny")
+    return "reject";
+  return;
+}
+function waitSeconds(deps) {
+  return Math.min(answerWaitSeconds(deps), MAX_WAIT_S);
+}
+function replyOf(permission) {
+  const reply = record2(permission)?.reply;
+  if (typeof reply !== "function")
+    return;
+  return (input) => reply.call(permission, input);
+}
+var realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function createRelay(options) {
+  const deps = options.deps;
+  const sleep = options.sleep ?? realSleep;
+  const open = new Map;
+  const clock = () => deps.now?.() ?? Date.now();
+  async function post(wake, body, budgetMs) {
+    const fetchImpl = deps.fetch ?? ((url, init) => fetch(url, init));
+    return withDeadline(budgetMs, undefined, async (signal) => {
+      const { url, init } = waitingRequest(deps, wake, body);
+      const response = await fetchImpl(url, { ...init, signal });
+      if (!response.ok)
+        return;
+      const answer = await response.json().catch(() => ({}));
+      return record2(answer) ?? {};
+    });
+  }
+  async function release(sessionId, requestId) {
+    let last;
+    for (const [id, entry] of open) {
+      if (entry.sessionId !== sessionId)
+        continue;
+      if (requestId !== undefined && id !== requestId)
+        continue;
+      open.delete(id);
+      entry.abort.abort();
+      last = entry;
+    }
+    if (last === undefined)
+      return;
+    for (const entry of open.values())
+      if (entry.sessionId === sessionId)
+        return;
+    await post(last.wake, { waiting: false }, CLEAR_BUDGET_MS);
+  }
+  async function answer(asked, decision) {
+    try {
+      await options.reply?.({
+        sessionID: asked.sessionId,
+        requestID: asked.requestId,
+        decision,
+        ...decision === "reject" ? { message: DENY_MESSAGE } : {}
+      });
+    } catch {
+      return;
+    } finally {
+      await release(asked.sessionId, asked.requestId);
+    }
+  }
+  async function poll(asked, entry, nonce, budgetMs) {
+    const until = clock() + budgetMs;
+    let waited = 0;
+    while (!entry.abort.signal.aborted && waited < budgetMs && clock() < until) {
+      const decision = await readDecision(deps, asked.sessionId, asked.requestId, nonce);
+      if (entry.abort.signal.aborted)
+        return;
+      if (decision?.state === "gone")
+        return;
+      const choice = replyFor(decision?.state);
+      if (choice !== undefined)
+        return answer(asked, choice);
+      if (decision !== undefined && decision.state !== "pending")
+        return;
+      await sleep(DECISION_POLL_MS);
+      waited += DECISION_POLL_MS;
+    }
+  }
+  async function asked(found) {
+    if (open.has(found.requestId))
+      return;
+    const wake = loadState(deps.dataDir, found.sessionId).wake;
+    if (!wake || wake.dead)
+      return;
+    const budgetS = waitSeconds(deps);
+    if (budgetS < MIN_ANSWER_S)
+      return;
+    const wakeRef = {
+      token: wake.token,
+      ...wake.url ? { url: wake.url } : {}
+    };
+    const entry = {
+      sessionId: found.sessionId,
+      wake: wakeRef,
+      abort: new AbortController
+    };
+    open.set(found.requestId, entry);
+    const first = found.resources[0];
+    const detail = first === undefined ? undefined : clip(redact(first), 2000);
+    const summary = clip(first === undefined ? found.action : `${found.action}: ${redact(first)}`);
+    const nonce = randomBytes3(24).toString("base64url");
+    const project = basename(deps.cwd).slice(0, 100);
+    const host = hostname().slice(0, 100);
+    const request = {
+      id: found.requestId,
+      nonce,
+      tool: found.action.slice(0, 64),
+      outside: false,
+      answer_s: budgetS,
+      source: "permission",
+      call: callHash({ action: found.action, resources: found.resources }),
+      ...detail === undefined || found.action !== "shell" ? {} : { command: detail },
+      ...host === "" ? {} : { host },
+      ...project === "" ? {} : { project }
+    };
+    const told = await post(wakeRef, {
+      waiting: true,
+      kind: "permission",
+      summary,
+      ...options.reply === undefined ? {} : { request }
+    }, NOTICE_BUDGET_MS);
+    if (entry.abort.signal.aborted) {
+      for (const other of open.values())
+        if (other.sessionId === found.sessionId)
+          return;
+      await post(wakeRef, { waiting: false }, CLEAR_BUDGET_MS);
+      return;
+    }
+    if (options.reply === undefined || told?.answers !== true)
+      return;
+    await poll(found, entry, nonce, budgetS * 1000);
+  }
+  return {
+    async observe(event) {
+      const found = askedOf(event);
+      if (found)
+        return asked(found);
+      const replied = repliedOf(event);
+      if (replied)
+        return release(replied.sessionId, replied.requestId);
+    },
+    clear: (sessionId) => release(sessionId),
+    async stop() {
+      const sessions = new Set([...open.values()].map((e) => e.sessionId));
+      for (const id of sessions)
+        await release(id);
+    }
+  };
+}
+
 var INBOX_CANDIDATES = [
   fileURLToPath(new URL("../instructions/inbox.md", import.meta.url)),
   fileURLToPath(new URL("../../instructions/inbox.md", import.meta.url))
@@ -2291,6 +2603,21 @@ function createSetup(options = {}) {
       });
     }, async () => ctx.app?.version, true);
     const inbox = readInbox();
+    const reply = replyOf(ctx.permission);
+    const relay = createRelay({
+      deps: opencodeDeps({
+        env,
+        dataDir: options.dataDir ?? dataDirectory(env),
+        cwd: directory,
+        ...options.fetch ? { fetch: options.fetch } : {}
+      }),
+      ...reply ? { reply } : {},
+      ...options.relaySleep ? { sleep: options.relaySleep } : {}
+    });
+    const clearWaiting = (id) => {
+      if (id)
+        guard(() => relay.clear(id));
+    };
     let stopped = false;
     let iterator;
     const attempt = async (run) => {
@@ -2308,11 +2635,16 @@ function createSetup(options = {}) {
           const next = await iterator.next();
           if (next.done)
             break;
-          await guard(() => handle(core, sessionEvent(next.value)));
+          const seen = sessionEvent(next.value);
+          await guard(() => handle(core, seen));
+          guard(() => relay.observe(next.value));
+          if (seen !== undefined && (seen.status === "idle" || seen.type === "session.deleted"))
+            clearWaiting(seen.sessionId);
         }
       } catch {}
     })();
     await attempt(() => ctx.session?.hook?.("prompt", (event) => guard(async () => {
+      clearWaiting(event?.sessionID);
       if (event?.sessionID && typeof event.prompt?.text === "string")
         await core.beforeTurn(event.sessionID, event.prompt.text);
     })));
@@ -2332,10 +2664,12 @@ function createSetup(options = {}) {
     await attempt(() => ctx.session?.hook?.("experimental.idle", (event) => guard(() => {
       if (event?.sessionID)
         core.setStatus(event.sessionID, "idle");
+      clearWaiting(event?.sessionID);
     })));
     await attempt(() => ctx.tool?.hook?.("execute.after", (event) => guard(async () => {
       if (!event?.sessionID || typeof event.tool !== "string")
         return;
+      clearWaiting(event.sessionID);
       await core.afterTool(event.sessionID, event.tool, event.input, [
         event.result?.output,
         event.result?.content
@@ -2355,6 +2689,7 @@ function createSetup(options = {}) {
     return () => {
       stopped = true;
       attempt(() => iterator?.return?.());
+      guard(() => relay.stop());
       core.stop();
       cores.delete(directory);
     };

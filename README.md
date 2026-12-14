@@ -1,6 +1,6 @@
 # HarnessIM for OpenCode
 
-Version 0.1.7, first slice, for OpenCode 2 only (proven on 2.5.1, except the
+Version 0.1.8, first slice, for OpenCode 2 only (proven on 2.5.1, except the
 items listed under Unproven). One plugin entry (built to `node/plugin.mjs`) serves OpenCode 2 through `setup()`. OpenCode 1 is not
 supported. The plugin shares its wake source with the Claude Code and Codex
 plugins by import and has no dependencies.
@@ -103,8 +103,24 @@ screen during a wake that the proof did not draw; that the
 plugin-added server reach the connection (built, not run: the fact that a
 remote entry takes `headers` was read in a run, the plugin's own three were not
 sent in one); that `editor.get` (in the 2.5.1 source, not run) sees a server
-from your config before the plugin adds its own. Not built, and unsettled,
-because the 2.x types were not read: the permission rows F15 to F17.
+from your config before the plugin adds its own. Built, not run: the permission relay
+(F15, F16, below). Not built: auto-approve (F17).
+
+### Waiting at a permission prompt
+
+- `permission.asked` (0.1.8) tells HarnessIM that the session waits at an
+  approval prompt and waits up to `HARNESSIM_ANSWER_WAIT_S` seconds (0 to
+  590, default 570, the Claude plugin's; here never more than 55) for the
+  owner's Allow once or Deny there, on the same routes the Claude plugin
+  uses (`POST /wake/waiting`, `GET /wake/decision`). Allow once leaves as
+  `ctx.permission.reply` with `once`, Deny with `reject`. Any other outcome
+  does nothing, so OpenCode asks in the terminal. The waiting state is
+  cleared when the request is replied to, at the next prompt or tool, and
+  when the session goes idle or ends. A host without `ctx.permission.reply`
+  gets the waiting notice only.
+- Auto-approve of the plugin's own tools (`HARNESSIM_AUTO_APPROVE`) is not
+  built on OpenCode yet: how a HarnessIM tool shows in a permission request
+  was not measured.
 
 ### Notes from the proof
 

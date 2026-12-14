@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8
+
+- OpenCode 2 sessions now tell HarnessIM when OpenCode waits at a permission prompt (`permission.asked` on the plugin's event stream, `POST /wake/waiting`), cleared when the request is replied to, at the next prompt or tool, and when the session goes idle or ends. The owner's Allow once or Deny in HarnessIM is read for up to `HARNESSIM_ANSWER_WAIT_S` seconds, never more than 55, and leaves as `ctx.permission.reply` (`once` or `reject`); with no answer OpenCode's own prompt stays. A host without `ctx.permission.reply` gets the waiting notice only. Auto-approve of HarnessIM's own tools is not built. Built, not run.
+
 ## 0.1.7
 
 - Notices use the same words as the other HarnessIM plugins: the identity bind, the missing and refused wake token, and the two-servers warning.
