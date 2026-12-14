@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10
+
+- A `set_identity` that hands back no wake claim or token no longer deletes a live wake token the session already holds for the same identity: the token is kept, the ended mark is cleared and the wake loop is started again (`SetIdentity rearmed` in the plugin log). A dead token, or a different identity, is dropped as before. A claim that could not be traded is logged as `rearmed:claim_failed` or `no_wake:claim_failed`. Built, not run.
+
+## 0.1.9
+
+- The idle wake is the waiting summary and the read hint the other HarnessIM plugins use.
+
 ## 0.1.8
 
 - OpenCode 2 sessions now tell HarnessIM when OpenCode waits at a permission prompt (`permission.asked` on the plugin's event stream, `POST /wake/waiting`), cleared when the request is replied to, at the next prompt or tool, and when the session goes idle or ends. The owner's Allow once or Deny in HarnessIM is read for up to `HARNESSIM_ANSWER_WAIT_S` seconds, never more than 55, and leaves as `ctx.permission.reply` (`once` or `reject`); with no answer OpenCode's own prompt stays. A host without `ctx.permission.reply` gets the waiting notice only. Auto-approve of HarnessIM's own tools is not built. Built, not run.
