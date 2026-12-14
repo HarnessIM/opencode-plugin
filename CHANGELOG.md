@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12
+
+- The README names the update command: `opencode plugin update`.
+
 ## 0.1.11
 
 - The permission relay now sends HarnessIM an id it accepts: OpenCode's `per_...` ids are sent with every character outside letters, digits and `-` turned into `-` (an id that still does not fit 8 to 64 characters becomes `per-` and a short hash of the real id), for the waiting post and the answer read. OpenCode still gets its own id for `ctx.permission.reply` and for the `permission.replied` match. Before this the server refused the post, so no Question reached the owner. The plugin log (`waiting.log`, event `PermissionRelay`) now has one line per outcome: `act=posted`, `act=refused http=<status>` or `act=refused error`, `act=replied allow_once`, `act=replied deny`, `act=reply_failed`, `act=gone`, `act=ended`, `act=max_wait`, never an id or a command. Built, not run.
