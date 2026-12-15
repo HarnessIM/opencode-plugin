@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- When every terminal window of OpenCode is closed but its background service keeps running, the plugin now stops the wake helpers and wake loops of that service's sessions, quietly: the model is told nothing and no sentence is added anywhere. Before this, a session whose terminal was gone kept waking and answering where nobody could see it, because OpenCode sends no signal when a terminal closes. The plugin now looks at the computer's running programs every 15 seconds (the `ps` command on macOS and Linux, a PowerShell query on Windows), counts the OpenCode programs that are not the background service, and acts only after it has seen at least one terminal and then finds none on two checks in a row, about 30 seconds. A background service that never had a terminal (started by another program or a web page) is never ended. If the list of programs cannot be read, nothing is ended. One line in the plugin log (`ClientsGone`, with a count of sessions and nothing else) records the event, and the check starts over when a terminal appears again. The check is coarse: it counts terminals, not sessions, so a closed window's session keeps waking for as long as any other OpenCode terminal of the same user is open. Built, not run.
+
 ## 0.2.3
 
 - The plugin log now records which events OpenCode sends. For each session the name of an event is written the first time it arrives and then at most once a minute, with a short session tag and no event content, so the log shows exactly what OpenCode sends when a terminal is closed. Nothing else changes: OpenCode offers no event or call that says a terminal was closed, so a session whose terminal is gone still keeps its wake helper until the OpenCode process ends. Built, not run.

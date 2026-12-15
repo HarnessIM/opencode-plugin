@@ -1387,7 +1387,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.3";
+var VERSION3 = "0.2.4";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -1772,6 +1772,220 @@ function realEndpointSeams(env = process.env) {
     readFile: readPrivateFile,
     startOf: (pid) => startEpoch(pid),
     connect: connectOnce
+  };
+}
+var CLIENT_CHECK_MS = 15000;
+var CLIENT_GONE_CHECKS = 2;
+var PS_TIMEOUT_MS = 2000;
+var WINDOWS_QUERY_TIMEOUT_MS = 5000;
+var PROCESS_OUTPUT_MAX = 1048576;
+var PS_ARGS = ["-axo", "pid=,ppid=,uid=,args="];
+var WINDOWS_QUERY = `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter "Name='opencode.exe'" | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress`;
+var PS_ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*?)\s*$/;
+var RUNNER = /^["']?(?:[^"'\s]*[\\/])?(?:node|bun)(?:\.exe)?["']?(?:\s+-{1,2}[^\s]+)*\s+/i;
+var OPENCODE_COMMAND = /^["']?(?:(?:(?:[A-Za-z]:|\\\\|\/|~)[^"']*?|[^\s"']*?)[\\/])?opencode(?:-cli)?(?:\.(?:exe|js|mjs|cjs|cmd))?["']?(?:\s+(.*))?$/i;
+function parsePs(text) {
+  if (text === undefined)
+    return;
+  const rows = [];
+  for (const line of text.split(`
+`)) {
+    const found = PS_ROW.exec(line);
+    if (found === null)
+      continue;
+    rows.push({
+      pid: Number(found[1]),
+      ppid: Number(found[2]),
+      uid: Number(found[3]),
+      command: found[4] ?? ""
+    });
+  }
+  return rows.length === 0 ? undefined : rows;
+}
+function numberOf(value, name) {
+  const found = value !== null && typeof value === "object" ? value[name] : undefined;
+  return typeof found === "number" && Number.isInteger(found) ? found : undefined;
+}
+function parseWindows(text) {
+  if (text === undefined || text.trim() === "")
+    return;
+  let value;
+  try {
+    value = JSON.parse(text.trim());
+  } catch {
+    return;
+  }
+  const list = Array.isArray(value) ? value : [value];
+  const rows = [];
+  for (const entry of list) {
+    const pid = numberOf(entry, "ProcessId");
+    if (pid === undefined)
+      return;
+    const ppid = numberOf(entry, "ParentProcessId");
+    const line = entry["CommandLine"];
+    rows.push({
+      pid,
+      ...ppid === undefined ? {} : { ppid },
+      command: typeof line === "string" ? line : null,
+      named: true
+    });
+  }
+  return rows;
+}
+function kindOf(row) {
+  const found = row.command === null ? null : OPENCODE_COMMAND.exec(row.command.replace(RUNNER, ""));
+  if (found === null)
+    return row.named === true ? "client" : "other";
+  const first = (found[1] ?? "").trim().split(/\s+/)[0];
+  return first === "serve" ? "service" : "client";
+}
+function countClients(list, self) {
+  if (self.requireSelf && !list.some((row) => row.pid === self.pid))
+    return;
+  const count = { clients: 0, services: 0 };
+  const own = list.find((row) => row.pid === self.pid);
+  if (own !== undefined && kindOf(own) === "client")
+    count.clients += 1;
+  for (const row of list) {
+    if (row.pid === self.pid || row.ppid === self.pid)
+      continue;
+    if (self.uid !== undefined && row.uid !== undefined && row.uid !== self.uid)
+      continue;
+    const kind = kindOf(row);
+    if (kind === "client")
+      count.clients += 1;
+    else if (kind === "service")
+      count.services += 1;
+  }
+  return count;
+}
+function capture(file, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let done = false;
+    let text = "";
+    let size = 0;
+    let child;
+    let timer;
+    const finish = (value) => {
+      if (done)
+        return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        child?.kill();
+      } catch {}
+      resolve(value);
+    };
+    let spawned;
+    try {
+      spawned = spawn(file, args, {
+        shell: false,
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true
+      });
+    } catch {
+      finish(undefined);
+      return;
+    }
+    child = spawned;
+    timer = setTimeout(() => finish(undefined), timeoutMs);
+    timer.unref();
+    spawned.unref();
+    spawned.stdout?.setEncoding("utf8");
+    spawned.stdout?.on("data", (chunk) => {
+      size += Buffer.byteLength(chunk);
+      if (size > PROCESS_OUTPUT_MAX)
+        finish(undefined);
+      else
+        text += chunk;
+    });
+    spawned.on("error", () => finish(undefined));
+    spawned.on("close", (code) => finish(code === 0 ? text : undefined));
+  });
+}
+function realProcessLister(platform = process.platform, run = capture) {
+  if (platform === "win32")
+    return async () => parseWindows(await run("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      Buffer.from(WINDOWS_QUERY, "utf16le").toString("base64")
+    ], WINDOWS_QUERY_TIMEOUT_MS));
+  return async () => parsePs(await run("ps", PS_ARGS, PS_TIMEOUT_MS));
+}
+function createClientProbe(platform = process.platform) {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  return {
+    list: realProcessLister(platform),
+    pid: process.pid,
+    ...uid === undefined ? {} : { uid },
+    requireSelf: platform !== "win32"
+  };
+}
+var REAL_TIMERS = {
+  set(run, ms) {
+    const handle = setInterval(() => void run(), ms);
+    handle.unref();
+    return handle;
+  },
+  clear(handle) {
+    clearInterval(handle);
+  }
+};
+function createClientWatch(probe, gone) {
+  const timers = probe.timers ?? REAL_TIMERS;
+  let handle;
+  let armed = false;
+  let empty = 0;
+  let busy = false;
+  async function check() {
+    if (busy)
+      return;
+    busy = true;
+    try {
+      const list = await probe.list();
+      const count = list === undefined ? undefined : countClients(list, {
+        pid: probe.pid,
+        requireSelf: probe.requireSelf,
+        ...probe.uid === undefined ? {} : { uid: probe.uid }
+      });
+      if (count === undefined) {
+        empty = 0;
+        return;
+      }
+      if (count.clients > 0) {
+        armed = true;
+        empty = 0;
+        return;
+      }
+      if (!armed)
+        return;
+      empty += 1;
+      if (empty < CLIENT_GONE_CHECKS)
+        return;
+      armed = false;
+      empty = 0;
+      gone();
+    } catch {
+      empty = 0;
+    } finally {
+      busy = false;
+    }
+  }
+  return {
+    check,
+    start() {
+      if (handle !== undefined)
+        return;
+      handle = timers.set(check, CLIENT_CHECK_MS);
+    },
+    stop() {
+      if (handle !== undefined)
+        timers.clear(handle);
+      handle = undefined;
+      armed = false;
+      empty = 0;
+    }
   };
 }
 function createCliWake(env = process.env) {
@@ -2329,6 +2543,25 @@ function createCore(options) {
         value.ended = true;
       });
   }
+  function endAll() {
+    const ids = [...tracks.keys()];
+    for (const id of ids) {
+      try {
+        end(id);
+      } catch {
+        tracks.delete(id);
+      }
+    }
+    try {
+      logLine(deps.dataDir, clock(), {
+        event: "ClientsGone",
+        session: NO_SESSION,
+        bound: false,
+        status: `ended:${ids.length}`
+      });
+    } catch {}
+    return ids.length;
+  }
   function onBase(grant) {
     if (!grant?.url)
       return grant;
@@ -2797,6 +3030,7 @@ ${text}` : text;
     prune,
     setStatus,
     end,
+    endAll,
     seen,
     afterTool,
     beforeTurn,
@@ -3478,6 +3712,25 @@ function coreFor(directory, options, wake, version, ackOnSend) {
   cores.set(directory, created);
   return created;
 }
+var watching;
+function watchClients(options) {
+  const probe = options.clients;
+  if (!probe || watching?.probe === probe)
+    return;
+  watching?.watch.stop();
+  const watch = createClientWatch(probe, () => {
+    for (const core of [...cores.values()])
+      core.endAll();
+  });
+  watching = { probe, watch };
+  watch.start();
+}
+function unwatchClients() {
+  if (cores.size > 0)
+    return;
+  watching?.watch.stop();
+  watching = undefined;
+}
 function handle(core, event) {
   if (event)
     core.seen(event.type, event.sessionId);
@@ -3512,6 +3765,7 @@ function createServer(options = {}) {
     }, () => clientVersion(input.client));
     guard(() => core.resume());
     guard(() => core.prune());
+    watchClients(options);
     return {
       event: async (input) => {
         await guard(() => handle(core, sessionEvent(field2(input, "event"))));
@@ -3561,6 +3815,7 @@ ${line}`;
       dispose: async () => {
         core.stop();
         cores.delete(directory);
+        unwatchClients();
       }
     };
   };
@@ -3655,6 +3910,7 @@ function createSetup(options = {}) {
     })));
     guard(() => core.resume());
     guard(() => core.prune());
+    watchClients(options);
     const url = `${loadConfig(env).baseUrl}/mcp`;
     try {
       const headers = connectHeaders(options.dataDir ?? dataDirectory(env), options.clientDeps);
@@ -3671,14 +3927,16 @@ function createSetup(options = {}) {
       guard(() => relay.stop());
       core.stop();
       cores.delete(directory);
+      unwatchClients();
     };
   };
 }
 var cli = createCliWake();
+var clients = createClientProbe();
 var plugin = {
   id: "harnessim",
-  server: createServer({ cli }),
-  setup: createSetup({ cli })
+  server: createServer({ cli, clients }),
+  setup: createSetup({ cli, clients })
 };
 var plugin_default = plugin;
 export {
