@@ -479,7 +479,7 @@ class WakeClient {
   }
 }
 
-var VERSION = "0.17.0";
+var VERSION = "0.17.1";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 async function heldWake(deps, sessionId) {
@@ -1387,7 +1387,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.5";
+var VERSION3 = "0.2.6";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -2098,6 +2098,7 @@ function pruneDead(dataDir, proc, keep, now, maxAgeMs = PRUNE_AFTER_MS) {
 
 var LIVE_OFF_NOTICE = "HarnessIM: live delivery is off in this session. Call set_identity again to turn it on.";
 var LIVE_REFUSED_NOTICE = "HarnessIM: live delivery did not start: the wake claim was refused (used, late or not issued). Call set_identity again.";
+var TAKEN_OVER_NOTICE = "HarnessIM: another session now holds this identity, so live delivery here has stopped. Do not call set_identity again unless the person asks.";
 var DELIVERY_NOTICE = /^HarnessIM live delivery is /;
 var LOST_LINE = /^HarnessIM: this session lost its identity /;
 var INBOX_TAIL = / - run harnessim inbox$/;
@@ -2288,7 +2289,8 @@ function createCore(options) {
     runtime(id, (value) => {
       value.ended = true;
     });
-    say(id, "TakenOver", "silent");
+    owe(id, TAKEN_OVER_NOTICE, "taken_over");
+    say(id, "TakenOver", "owed");
   }
   function takeOverPeers(id, identityId) {
     for (const other of [...tracks.keys()]) {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6
+
+- A session whose identity another session took over now says one approved sentence and stops. Before this the session stopped in silence: its wake helper and wake loop ended and the model was told nothing. Now the model's next call carries `HarnessIM: another session now holds this identity, so live delivery here has stopped. Do not call set_identity again unless the person asks.` once per takeover, never again after it has been told, and the session still does not start waking again by itself. The sentence is the same text on every harness. It is said however the takeover is found: a later bind of the same identity in the same folder, the server answering the old session's wake check that its identity was taken over, or the helper reporting a lost identity while a newer session holds it. A plain lost token and a helper that died with no takeover keep their sentences unchanged, and a new bind of the same identity is never blocked. One line still goes to the plugin log with the session tag only. Built, not run.
+
 ## 0.2.5
 
 - The plugin log now names each kind of OpenCode event once per session instead of once a minute, so a long session no longer fills the log with the same names over and over; the limit of 64 names per session and 128 sessions stays, and only names are written. The log keeps its newest lines when it grows large (it always dropped the oldest half at its size limit and kept writing; this version leaves that unchanged and tests it). When a wake that the command-line helper delivered is carried by the session's next prompt instead of being sent on its own, the log now has one `WakeSend` line with the word `prompt` (or `lost_prompt`), with no wake text, where before it had none. Built, not run.
