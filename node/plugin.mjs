@@ -1387,7 +1387,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.4";
+var VERSION3 = "0.2.5";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -2106,7 +2106,6 @@ var RESTART_FIRST_MS = 5000;
 var RESTART_CAP_MS = 60000;
 var PENDING_POLL_MS = 1000;
 var RETRY_SEND_MS = 1e4;
-var EVENT_LOG_MS = 60000;
 var EVENT_LOG_NAMES = 64;
 var EVENT_LOG_SESSIONS = 128;
 var EVENT_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -2518,10 +2517,7 @@ function createCore(options) {
     const names = known ?? new Map;
     eventLog.set(tag, names);
     const at = clock();
-    const last = names.get(type);
-    if (last === undefined && names.size >= EVENT_LOG_NAMES)
-      return;
-    if (last !== undefined && at - last < EVENT_LOG_MS)
+    if (names.has(type) || names.size >= EVENT_LOG_NAMES)
       return;
     names.set(type, at);
     logLine(deps.dataDir, at, {
@@ -2856,6 +2852,7 @@ ${text}` : text;
     if (!pending || found.sending)
       return false;
     delete found.pending;
+    say(id, "WakeSend", pending.lost ? "lost_prompt" : "prompt");
     if (pending.lost) {
       runtime(id, (value) => {
         value.lostToldAt = new Date(clock()).toISOString();

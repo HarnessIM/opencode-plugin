@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5
+
+- The plugin log now names each kind of OpenCode event once per session instead of once a minute, so a long session no longer fills the log with the same names over and over; the limit of 64 names per session and 128 sessions stays, and only names are written. The log keeps its newest lines when it grows large (it always dropped the oldest half at its size limit and kept writing; this version leaves that unchanged and tests it). When a wake that the command-line helper delivered is carried by the session's next prompt instead of being sent on its own, the log now has one `WakeSend` line with the word `prompt` (or `lost_prompt`), with no wake text, where before it had none. Built, not run.
+
 ## 0.2.4
 
 - When every terminal window of OpenCode is closed but its background service keeps running, the plugin now stops the wake helpers and wake loops of that service's sessions, quietly: the model is told nothing and no sentence is added anywhere. Before this, a session whose terminal was gone kept waking and answering where nobody could see it, because OpenCode sends no signal when a terminal closes. The plugin now looks at the computer's running programs every 15 seconds (the `ps` command on macOS and Linux, a PowerShell query on Windows), counts the OpenCode programs that are not the background service, and acts only after it has seen at least one terminal and then finds none on two checks in a row, about 30 seconds. A background service that never had a terminal (started by another program or a web page) is never ended. If the list of programs cannot be read, nothing is ended. One line in the plugin log (`ClientsGone`, with a count of sessions and nothing else) records the event, and the check starts over when a terminal appears again. The check is coarse: it counts terminals, not sessions, so a closed window's session keeps waking for as long as any other OpenCode terminal of the same user is open. Built, not run.
