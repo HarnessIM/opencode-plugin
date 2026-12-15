@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- A session OpenCode closes now ends its wake helper and its wake loop, and a later close event for it changes nothing. A session whose identity another session took over stops quietly: its helper and loop end, one line goes to the plugin log with no claim or token, and the model is told nothing, so it no longer binds the same identity again and takes the wake from the newer session. A new bind of the same identity from another session always goes through. This holds for sessions of one OpenCode process and folder, and when the server answers the old session's wake check that its identity was taken over. A helper that reports a lost identity is held back for a few seconds, so a bind that is about to arrive can be seen first. Every other lost wake keeps its sentence unchanged. Built, not run.
+
 ## 0.2.1
 
 - A CLI helper that could not start, or that dies later, is no longer silent. When the helper exits without ever having printed a line and the plugin's own redeem of the claim fails too (the claim is spent), the next model call carries one line: `HarnessIM: live delivery did not start: the wake claim was refused (used, late or not issued). Call set_identity again.` When the helper exits after it printed a line, the next model call carries `HarnessIM: live delivery is off in this session. Call set_identity again to turn it on.` Both sentences are the command-line program's own sentences, once per bind or death, through the same owed-notice path as the helper's down and back lines. The plugin's own redeem fallback is unchanged and never retries a spent claim. The README names the update line for a `github:` install: `opencode plugin add "github:HarnessIM/opencode-plugin#v0.2.1"` (`opencode plugin update` does not update it). Built, not run.

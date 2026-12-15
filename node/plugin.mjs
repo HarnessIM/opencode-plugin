@@ -1387,7 +1387,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.1";
+var VERSION3 = "0.2.2";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -1464,6 +1464,7 @@ var PENDING_BUFFER_MAX = 8192;
 var CLAIM_WINDOW_MS = 120000;
 var QUICK_EXIT_MS = 1500;
 var REPLACE_WAIT_MS = 1500;
+var TAKEN_GRACE_MS = 3000;
 var WIN_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/;
 var CLI_DIRS = ["HARNESSIM_CLI_DIR", "HARNESSIM_HOST_DIR"];
 function wakeArgs(sessionId, ownerPid) {
@@ -1884,6 +1885,7 @@ function pruneDead(dataDir, proc, keep, now, maxAgeMs = PRUNE_AFTER_MS) {
 var LIVE_OFF_NOTICE = "HarnessIM: live delivery is off in this session. Call set_identity again to turn it on.";
 var LIVE_REFUSED_NOTICE = "HarnessIM: live delivery did not start: the wake claim was refused (used, late or not issued). Call set_identity again.";
 var DELIVERY_NOTICE = /^HarnessIM live delivery is /;
+var LOST_LINE = /^HarnessIM: this session lost its identity /;
 var INBOX_TAIL = / - run harnessim inbox$/;
 var NOTES_MAX = 4;
 var RESTART_FIRST_MS = 5000;
@@ -2039,10 +2041,70 @@ function createCore(options) {
       delete value.lostToldAt;
     });
   }
+  function takenOver(id) {
+    const found = tracks.get(id);
+    if (!found || readRuntime(deps.dataDir, id)?.ended)
+      return;
+    found.loop?.abort();
+    delete found.loop;
+    found.grace?.abort();
+    delete found.grace;
+    const helper = found.helper;
+    delete found.helper;
+    helper?.child.kill();
+    delete found.pending;
+    delete found.line;
+    delete found.notes;
+    const at = new Date(clock()).toISOString();
+    try {
+      updateState(deps.dataDir, id, (state) => {
+        state.identityLost = {
+          ...state.identity ? { identity: state.identity } : {},
+          via: "taken_over",
+          at: state.identityLost?.at ?? at,
+          toldAt: at
+        };
+      });
+    } catch {}
+    runtime(id, (value) => {
+      value.ended = true;
+    });
+    say(id, "TakenOver", "silent");
+  }
+  function takeOverPeers(id, identityId) {
+    for (const other of [...tracks.keys()]) {
+      if (other === id)
+        continue;
+      try {
+        if (loadState(deps.dataDir, other).identity?.id === identityId)
+          takenOver(other);
+      } catch {}
+    }
+  }
+  function peerHolds(id) {
+    try {
+      const mine = loadState(deps.dataDir, id).identity;
+      if (mine?.id === undefined)
+        return false;
+      const since = Date.parse(mine.at);
+      for (const other of tracks.keys()) {
+        if (other === id)
+          continue;
+        const theirs = loadState(deps.dataDir, other).identity;
+        if (theirs?.id === mine.id && Date.parse(theirs.at) > since)
+          return true;
+      }
+    } catch {}
+    return false;
+  }
   function tellLost(id) {
     const state = loadState(deps.dataDir, id);
     const known = readRuntime(deps.dataDir, id);
     const found = tracks.get(id);
+    if (state.identityLost?.via === "taken_over") {
+      takenOver(id);
+      return;
+    }
     if (!state.identityLost || !known || known.ended || known.lostToldAt)
       return;
     if (!found || found.pending)
@@ -2229,6 +2291,7 @@ function createCore(options) {
   function end(id) {
     const found = tracks.get(id);
     found?.loop?.abort();
+    found?.grace?.abort();
     found?.helper?.child.kill();
     tracks.delete(id);
     if (readRuntime(deps.dataDir, id))
@@ -2355,6 +2418,8 @@ function createCore(options) {
         value.ended = false;
       });
       startLoop(id);
+      if (identity.id)
+        takeOverPeers(id, identity.id);
     }
     const failed = !grant && !helped && claimFromSetIdentity(response) ? ":claim_failed" : "";
     say(id, "SetIdentity", grant ? "bound" : helped ? "bound_cli" : `${kept ? "rearmed" : "no_wake"}${failed}`, tool);
@@ -2389,6 +2454,8 @@ function createCore(options) {
         })
       ]);
       clearTimeout(timer);
+      if (stopped || tracks.get(id) !== found)
+        return false;
     }
     let file;
     let child;
@@ -2435,12 +2502,38 @@ function createCore(options) {
       owe(id, text, "delivery");
       return;
     }
+    if (LOST_LINE.test(text)) {
+      helper.lost = text;
+      return;
+    }
+    deliver(id, found, text);
+  }
+  function deliver(id, found, text) {
     const before = found.pending;
     const wakeId = before?.wakeId ?? randomUUID();
     const notice = before?.notice && !before.lost ? `${before.notice}
 ${text}` : text;
     found.pending = { text: wakePrompt(wakeId, notice), notice, wakeId };
     flush(id);
+  }
+  async function afterHelperLoss(id, found, helper) {
+    if (!peerHolds(id)) {
+      const grace = new AbortController;
+      found.grace = grace;
+      await pause(TAKEN_GRACE_MS, grace.signal);
+      if (found.grace !== grace)
+        return;
+      delete found.grace;
+      if (stopped || tracks.get(id) !== found || found.helper)
+        return;
+    }
+    if (peerHolds(id)) {
+      takenOver(id);
+      return;
+    }
+    if (helper.lost !== undefined)
+      deliver(id, found, helper.lost);
+    owe(id, LIVE_OFF_NOTICE, "helper_died");
   }
   function onHelperExit(id, helper, code) {
     const found = tracks.get(id);
@@ -2453,6 +2546,10 @@ ${text}` : text;
     if (stopped)
       return;
     if (!claim) {
+      if (code === 4 || helper.lost !== undefined) {
+        afterHelperLoss(id, found, helper);
+        return;
+      }
       owe(id, LIVE_OFF_NOTICE, "helper_died");
       return;
     }
@@ -2573,6 +2670,8 @@ ${text}` : text;
       return;
     if (result?.kind === "wake")
       found.line = result.notice.text;
+    else if (result?.kind === "lost" && loadState(deps.dataDir, id).identityLost?.via === "taken_over")
+      takenOver(id);
     else if (result?.kind === "lost") {
       runtime(id, (value) => {
         value.lostToldAt ??= new Date(clock()).toISOString();
@@ -2658,6 +2757,7 @@ ${text}` : text;
     stopped = true;
     for (const found of tracks.values()) {
       found.loop?.abort();
+      found.grace?.abort();
       found.helper?.child.kill();
     }
   }
