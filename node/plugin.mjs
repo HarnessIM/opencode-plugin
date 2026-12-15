@@ -1,4 +1,4 @@
-import { existsSync as existsSync2, readFileSync as readFileSync5 } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync6 } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 var DEFAULT_BASE_URL = "https://agents.harnessim.com";
@@ -1299,8 +1299,19 @@ function rotate2(path) {
   chmodSync3(path, 384);
 }
 
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  closeSync as closeSync3,
+  constants,
+  fstatSync as fstatSync3,
+  openSync as openSync3,
+  readFileSync as readFileSync5,
+  statSync as statSync2
+} from "node:fs";
+import { createConnection } from "node:net";
 import { homedir } from "node:os";
-import { join as join7 } from "node:path";
+import { delimiter, isAbsolute, join as join7, win32 } from "node:path";
 
 var VERSION2 = "0.2.34";
 var CLIENT_VERSION = `codex/${VERSION2}`;
@@ -1333,7 +1344,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.1.13";
+var VERSION3 = "0.2.0";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -1405,6 +1416,328 @@ function opencodeDeps(deps) {
     }
   };
 }
+var LINE_MAX = 500;
+var PENDING_BUFFER_MAX = 8192;
+var CLAIM_WINDOW_MS = 120000;
+var QUICK_EXIT_MS = 1500;
+var REPLACE_WAIT_MS = 1500;
+var WIN_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/;
+var CLI_DIRS = ["HARNESSIM_CLI_DIR", "HARNESSIM_HOST_DIR"];
+function wakeArgs(sessionId, ownerPid) {
+  return [
+    "wait",
+    "--session",
+    `opencode:${sessionId}`,
+    "--owner-pid",
+    `${ownerPid}`
+  ];
+}
+function realProbe() {
+  return {
+    platform: process.platform,
+    home: process.env["HOME"] ?? process.env["USERPROFILE"] ?? "",
+    cwd: process.cwd(),
+    isFile: (path) => {
+      try {
+        return statSync2(path).isFile();
+      } catch {
+        return false;
+      }
+    }
+  };
+}
+function windowsCli(env, probe) {
+  const dirs = CLI_DIRS.map((key) => env[key] ?? "");
+  const local = env["LOCALAPPDATA"];
+  if (local)
+    dirs.push(`${local}\\Programs\\harnessim-cli`);
+  for (const entry of (env["Path"] ?? env["PATH"] ?? "").split(";"))
+    dirs.push(entry.trim().replace(/^"|"$/g, ""));
+  const here = probe.cwd !== undefined && WIN_ABSOLUTE.test(probe.cwd) ? win32.resolve(probe.cwd).toLowerCase() : undefined;
+  for (const dir of dirs) {
+    if (!WIN_ABSOLUTE.test(dir))
+      continue;
+    const folder = win32.resolve(dir);
+    if (here !== undefined && folder.toLowerCase() === here)
+      continue;
+    const path = win32.join(folder, "harnessim.exe");
+    if (probe.isFile(path))
+      return path;
+  }
+  return;
+}
+function findCli(env, probe = realProbe()) {
+  if (probe.platform === "win32")
+    return windowsCli(env, probe);
+  const dirs = [];
+  for (const key of CLI_DIRS) {
+    const value = env[key];
+    if (value && isAbsolute(value))
+      dirs.push(value);
+  }
+  if (probe.home !== "")
+    dirs.push(`${probe.home}/.local/bin`);
+  for (const entry of (env["PATH"] ?? "").split(delimiter))
+    if (entry !== "" && isAbsolute(entry))
+      dirs.push(entry);
+  for (const dir of dirs) {
+    const path = `${dir.replace(/[\\/]+$/, "")}/harnessim`;
+    if (probe.isFile(path))
+      return path;
+  }
+  return;
+}
+function childEnv(env) {
+  const out = {};
+  for (const [key, value] of Object.entries(env))
+    if (value !== undefined)
+      out[key] = value;
+  if (out["HARNESSIM_MCP_URL"] && !out["HARNESSIM_API"])
+    out["HARNESSIM_API"] = loadConfig(env).baseUrl;
+  return out;
+}
+var live = new Set;
+var hooked = false;
+function killAll() {
+  for (const child of live) {
+    try {
+      child.kill();
+    } catch {}
+  }
+}
+function spawnWake(file, args, env) {
+  const child = spawn(file, args, {
+    shell: false,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: childEnv(env),
+    windowsHide: true
+  });
+  live.add(child);
+  if (!hooked) {
+    hooked = true;
+    process.once("exit", killAll);
+  }
+  let lineCallback;
+  let exitCallback;
+  let told = false;
+  const finish = (code) => {
+    live.delete(child);
+    if (told)
+      return;
+    told = true;
+    exitCallback?.(code);
+  };
+  let buffer = "";
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk) => {
+    buffer += chunk;
+    const parts = buffer.split(`
+`);
+    buffer = parts.pop() ?? "";
+    if (buffer.length > PENDING_BUFFER_MAX)
+      buffer = "";
+    for (const part of parts) {
+      const text = part.trim();
+      if (text !== "")
+        lineCallback?.(text.slice(0, LINE_MAX));
+    }
+  });
+  child.stderr?.on("data", () => {
+    return;
+  });
+  child.stdin?.on("error", () => {
+    return;
+  });
+  child.on("error", () => finish(null));
+  child.on("close", (code) => finish(code));
+  child.unref();
+  for (const stream of [child.stdin, child.stdout, child.stderr])
+    stream?.unref?.();
+  return {
+    send(text) {
+      child.stdin?.write(text);
+      child.stdin?.end();
+    },
+    onLine(callback) {
+      lineCallback = callback;
+    },
+    onExit(callback) {
+      exitCallback = callback;
+    },
+    kill() {
+      try {
+        child.kill();
+      } catch {}
+    }
+  };
+}
+var ENDPOINT_FILE_MAX = 4096;
+var ENDPOINT_REPLY_MAX = 1024;
+var ENDPOINT_TIMEOUT_MS = 2000;
+var ENDPOINT_START_SLACK_S = 2;
+var ENDPOINT_KEY = /^[0-9a-f]{64}$/;
+var ENDPOINT_TOKEN = /^[a-z]{2}_[A-Za-z0-9._-]{16,512}$/;
+function cliDataDir(env, platform, home) {
+  const over = [env["HARNESSIM_HOME"], env["HARNESSIM_CLI_HOME"]].find((value) => value !== undefined && value !== "");
+  if (over !== undefined)
+    return join7(over, "data");
+  let base;
+  if (platform === "win32")
+    base = env["LOCALAPPDATA"];
+  else if (platform === "darwin")
+    base = home === "" ? undefined : join7(home, "Library", "Application Support");
+  else {
+    const share = env["XDG_DATA_HOME"];
+    if (share !== undefined && isAbsolute(share))
+      base = share;
+    else
+      base = home === "" ? undefined : join7(home, ".local", "share");
+  }
+  return base === undefined || base === "" ? undefined : join7(base, "harnessim");
+}
+function wakeSessionFolder(dataDir, sessionKey) {
+  const name = createHash("sha256").update(sessionKey, "utf8").digest("hex").slice(0, 16);
+  return join7(dataDir, "wake-sessions", name);
+}
+function readBoot() {
+  try {
+    const found = readFileSync5("/proc/stat", "utf8").match(/^btime (\d+)$/m);
+    return found?.[1] === undefined ? undefined : Number(found[1]);
+  } catch {
+    return;
+  }
+}
+function startEpoch(pid, start = processStart, boot = readBoot) {
+  const raw = start(pid);
+  if (raw === undefined)
+    return;
+  if (raw.startsWith("proc:")) {
+    const ticks = Number(raw.slice(5));
+    const since = boot();
+    return since === undefined || !Number.isFinite(ticks) ? undefined : since + Math.floor(ticks / 100);
+  }
+  if (raw.startsWith("ps:")) {
+    const at = Date.parse(raw.slice(3));
+    return Number.isNaN(at) ? undefined : Math.floor(at / 1000);
+  }
+  return;
+}
+function parseEndpoint(text) {
+  try {
+    const value = JSON.parse(text);
+    const { v, port, key, pid, started } = value;
+    if (v === 1 && Number.isInteger(port) && port > 0 && port < 65536 && typeof key === "string" && ENDPOINT_KEY.test(key) && Number.isInteger(pid) && pid > 0 && Number.isInteger(started) && started > 0)
+      return {
+        port,
+        key,
+        pid,
+        started
+      };
+  } catch {
+    return;
+  }
+  return;
+}
+async function endpointToken(sessionKey, seams) {
+  try {
+    const dir = cliDataDir(seams.env, seams.platform, seams.home);
+    if (dir === undefined)
+      return;
+    const file = seams.readFile(join7(wakeSessionFolder(dir, sessionKey), "endpoint.json"));
+    if (file === undefined)
+      return;
+    if (seams.platform !== "win32") {
+      if ((file.mode & 63) !== 0)
+        return;
+      if (seams.uid !== undefined && file.uid !== seams.uid)
+        return;
+    }
+    const found = parseEndpoint(file.text);
+    if (found === undefined)
+      return;
+    const now = seams.startOf(found.pid);
+    if (now === undefined || Math.abs(now - found.started) > ENDPOINT_START_SLACK_S)
+      return;
+    const answer = await seams.connect(found.port, `${found.key} TOKEN
+`, ENDPOINT_TIMEOUT_MS);
+    if (answer === undefined || !answer.startsWith("OK "))
+      return;
+    const token = answer.slice(3).trim();
+    return ENDPOINT_TOKEN.test(token) ? token : undefined;
+  } catch {
+    return;
+  }
+}
+function connectOnce(port, line, timeoutMs) {
+  return new Promise((resolve) => {
+    let done = false;
+    let buffer = "";
+    const socket = createConnection({ host: "127.0.0.1", port });
+    const timer = setTimeout(() => finish(undefined), timeoutMs);
+    const finish = (value) => {
+      if (done)
+        return;
+      done = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setEncoding("utf8");
+    socket.on("connect", () => socket.write(line));
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      const end = buffer.indexOf(`
+`);
+      if (end >= 0)
+        finish(buffer.slice(0, end));
+      else if (buffer.length > ENDPOINT_REPLY_MAX)
+        finish(undefined);
+    });
+    socket.on("error", () => finish(undefined));
+    socket.on("close", () => finish(undefined));
+  });
+}
+function readPrivateFile(path) {
+  let fd;
+  try {
+    fd = openSync3(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const stat = fstatSync3(fd);
+    if (!stat.isFile() || stat.size > ENDPOINT_FILE_MAX)
+      return;
+    return {
+      mode: stat.mode,
+      uid: stat.uid,
+      text: readFileSync5(fd, "utf8")
+    };
+  } catch {
+    return;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync3(fd);
+      } catch {}
+    }
+  }
+}
+function realEndpointSeams(env = process.env) {
+  return {
+    env,
+    platform: process.platform,
+    home: env["HOME"] ?? env["USERPROFILE"] ?? homedir(),
+    ...typeof process.getuid === "function" ? { uid: process.getuid() } : {},
+    readFile: readPrivateFile,
+    startOf: (pid) => startEpoch(pid),
+    connect: connectOnce
+  };
+}
+function createCliWake(env = process.env) {
+  return {
+    find: () => findCli(env),
+    spawn: (file, args) => spawnWake(file, args, env),
+    pid: process.pid,
+    platform: process.platform
+  };
+}
 
 function logLine(dataDir, now, fields) {
   try {
@@ -1431,7 +1764,7 @@ function isBound(dataDir, id) {
   }
 }
 
-import { readdirSync as readdirSync3, rmSync as rmSync2, statSync as statSync2 } from "node:fs";
+import { readdirSync as readdirSync3, rmSync as rmSync2, statSync as statSync3 } from "node:fs";
 import { join as join8 } from "node:path";
 function runtimeFile(dataDir, id) {
   return join8(sessionDir(dataDir, id), "opencode.json");
@@ -1492,10 +1825,10 @@ function pruneDead(dataDir, proc, keep, now, maxAgeMs = PRUNE_AFTER_MS) {
     try {
       if (holds(proc, readRuntime(dataDir, name)?.owner))
         continue;
-      const state = statSync2(join8(dir, "state.json"), {
+      const state = statSync3(join8(dir, "state.json"), {
         throwIfNoEntry: false
       });
-      const mtime = state?.mtimeMs ?? statSync2(dir).mtimeMs;
+      const mtime = state?.mtimeMs ?? statSync3(dir).mtimeMs;
       if (now - mtime > maxAgeMs) {
         rmSync2(dir, { recursive: true, force: true });
         removed.push(name);
@@ -1505,6 +1838,8 @@ function pruneDead(dataDir, proc, keep, now, maxAgeMs = PRUNE_AFTER_MS) {
   return removed;
 }
 
+var DELIVERY_NOTICE = /^HarnessIM live delivery is /;
+var INBOX_TAIL = / - run harnessim inbox$/;
 var NOTES_MAX = 4;
 var RESTART_FIRST_MS = 5000;
 var RESTART_CAP_MS = 60000;
@@ -1516,6 +1851,7 @@ function createCore(options) {
   const tracks = new Map;
   const pause = options.pause ?? abortableSleep;
   const proc = currentProcess(deps.pidStart, options.alive, options.self);
+  const fetchToken = options.endpointToken ?? ((key) => endpointToken(key, realEndpointSeams(deps.env)));
   let stopped = false;
   const clock = () => deps.now?.() ?? Date.now();
   const touch = (id, change) => {
@@ -1848,6 +2184,7 @@ function createCore(options) {
   function end(id) {
     const found = tracks.get(id);
     found?.loop?.abort();
+    found?.helper?.child.kill();
     tracks.delete(id);
     if (readRuntime(deps.dataDir, id))
       runtime(id, (value) => {
@@ -1934,10 +2271,20 @@ function createCore(options) {
     if (!identity)
       return;
     register(id, undefined, false);
-    const grant = onBase(await wakeGrantFromSetIdentity(response, {
+    const claim = wakeFromSetIdentity(response) ? undefined : claimFromSetIdentity(response);
+    const helped = claim !== undefined && options.cli !== undefined ? await startHelper(id, identity, claim) : false;
+    const grant = helped ? undefined : onBase(await wakeGrantFromSetIdentity(response, {
       ...deps.fetch ? { fetch: deps.fetch } : {},
       fallbackUrl: `${loadConfig(deps.env).baseUrl}/wake`
     }));
+    if (grant)
+      tracks.get(id)?.helper?.child.kill();
+    if (grant)
+      delete tracks.get(id)?.helper;
+    if (helped) {
+      tracks.get(id)?.loop?.abort();
+      delete tracks.get(id)?.loop;
+    }
     const at = new Date(clock()).toISOString();
     let kept = false;
     updateState(deps.dataDir, id, (state) => {
@@ -1946,7 +2293,9 @@ function createCore(options) {
       const same = before?.id === identity.id && !state.identityLost;
       state.identity = { ...identity, source: "set_identity", at };
       delete state.identityLost;
-      if (grant) {
+      if (helped)
+        delete state.wake;
+      else if (grant) {
         if (state.wake?.token !== grant.token)
           state.wake = { ...grant, at, since: null };
       } else if (alive && same)
@@ -1956,16 +2305,136 @@ function createCore(options) {
     });
     if (readRuntime(deps.dataDir, id)?.lostToldAt)
       clearLostTold(id);
-    if (grant || kept) {
+    if (grant || kept || helped) {
       runtime(id, (value) => {
         value.ended = false;
       });
       startLoop(id);
     }
-    const failed = !grant && claimFromSetIdentity(response) ? ":claim_failed" : "";
-    say(id, "SetIdentity", grant ? "bound" : `${kept ? "rearmed" : "no_wake"}${failed}`, tool);
+    const failed = !grant && !helped && claimFromSetIdentity(response) ? ":claim_failed" : "";
+    say(id, "SetIdentity", grant ? "bound" : helped ? "bound_cli" : `${kept ? "rearmed" : "no_wake"}${failed}`, tool);
     const who = `@${identity.name} (${identity.id})`;
-    return grant || kept ? boundNotice(who) : noWakeTokenNotice(who);
+    return grant || kept || helped ? boundNotice(who) : noWakeTokenNotice(who);
+  }
+  function claimUrlOf(claim) {
+    try {
+      const base = new URL(loadConfig(deps.env).baseUrl).origin;
+      return new URL(claim.url).origin === base ? claim.url : "-";
+    } catch {
+      return "-";
+    }
+  }
+  async function startHelper(id, identity, claim) {
+    const cli = options.cli;
+    const found = tracks.get(id);
+    const name = identity.name.replace(/\s+/g, " ").trim();
+    if (stopped || !cli || !found || name === "")
+      return false;
+    if (cli.platform === "win32")
+      return false;
+    const old = found.helper;
+    if (old) {
+      delete found.helper;
+      old.child.kill();
+      let timer;
+      await Promise.race([
+        old.exited,
+        new Promise((done) => {
+          timer = setTimeout(done, REPLACE_WAIT_MS);
+        })
+      ]);
+      clearTimeout(timer);
+    }
+    let file;
+    let child;
+    try {
+      file = cli.find();
+      if (!file)
+        return false;
+      child = cli.spawn(file, wakeArgs(id, cli.pid));
+    } catch {
+      return false;
+    }
+    let settle = () => {
+      return;
+    };
+    const exited = new Promise((done) => {
+      settle = done;
+    });
+    const helper = { child, at: clock(), claim, exited };
+    found.helper = helper;
+    child.onLine((line) => onHelperLine(id, helper, line));
+    child.onExit((code) => {
+      settle();
+      onHelperExit(id, helper, code);
+    });
+    try {
+      child.send(`${claim.claim} ${claimUrlOf(claim)} ${name} ${identity.id}
+`);
+    } catch {
+      delete found.helper;
+      child.kill();
+      return false;
+    }
+    return true;
+  }
+  function onHelperLine(id, helper, line) {
+    const found = tracks.get(id);
+    if (stopped || !found || found.helper !== helper)
+      return;
+    delete helper.claim;
+    const text = oneLine(line.replace(INBOX_TAIL, ""), 500);
+    if (text === "")
+      return;
+    if (DELIVERY_NOTICE.test(text)) {
+      owe(id, text, "delivery");
+      return;
+    }
+    const before = found.pending;
+    const wakeId = before?.wakeId ?? randomUUID();
+    const notice = before?.notice && !before.lost ? `${before.notice}
+${text}` : text;
+    found.pending = { text: wakePrompt(wakeId, notice), notice, wakeId };
+    flush(id);
+  }
+  function onHelperExit(id, helper, code) {
+    const found = tracks.get(id);
+    if (!found || found.helper !== helper)
+      return;
+    delete found.helper;
+    const claim = helper.claim;
+    delete helper.claim;
+    say(id, "HelperExit", code === null ? "spawn" : `${code}`);
+    if (stopped || !claim)
+      return;
+    const age = clock() - helper.at;
+    const refused = code === 4;
+    const unsupported = code === null || code === 1 || code === 2 || code === 0 && age < QUICK_EXIT_MS;
+    if ((refused || unsupported) && age < CLAIM_WINDOW_MS)
+      ownLoopFor(id, claim);
+  }
+  async function ownLoopFor(id, claim) {
+    const found = tracks.get(id);
+    if (stopped || !found || found.helper)
+      return;
+    const grant = onBase(await redeemWakeClaim(claim, {
+      ...deps.fetch ? { fetch: deps.fetch } : {},
+      fallbackUrl: `${loadConfig(deps.env).baseUrl}/wake`
+    }));
+    if (!grant || stopped || tracks.get(id) !== found || found.helper) {
+      say(id, "SetIdentity", "no_wake:claim_failed");
+      return;
+    }
+    const at = new Date(clock()).toISOString();
+    updateState(deps.dataDir, id, (state) => {
+      if (state.wake?.token !== grant.token)
+        state.wake = { ...grant, at, since: null };
+    });
+    runtime(id, (value) => {
+      value.ended = false;
+    });
+    startLoop(id);
+    say(id, "SetIdentity", "bound");
   }
   function lineFromPending(id, found) {
     const pending = found.pending;
@@ -2013,11 +2482,37 @@ function createCore(options) {
     await prepare(id, found);
     return false;
   }
+  async function wakeGrant(id) {
+    if (stopped || !tracks.get(id)?.helper)
+      return;
+    try {
+      const token = await fetchToken(`opencode:${id}`);
+      return token === undefined ? undefined : { token };
+    } catch {
+      return;
+    }
+  }
+  async function helperCheck(id, found) {
+    const grant = await wakeGrant(id);
+    if (!grant)
+      return;
+    const before = found.helperSince;
+    const answer = await withDeadline(2200, undefined, (signal) => wakeClient(deps).check(`${loadConfig(deps.env).baseUrl}/wake`, grant.token, before ?? null, 2000, signal));
+    if (!answer)
+      return;
+    found.helperSince = answer.since;
+    if (before === undefined || !answer.new || answer.since === before)
+      return;
+    found.line = wakeNotice(loadState(deps.dataDir, id).identity, answer.waiting).text;
+  }
   async function prepare(id, found) {
     if (lineFromPending(id, found))
       return;
-    if (!loadState(deps.dataDir, id).wake)
+    if (!loadState(deps.dataDir, id).wake) {
+      if (found.helper)
+        await helperCheck(id, found);
       return;
+    }
     const result = await withDeadline(2200, undefined, (signal) => checkWake(deps, id, PROMPT_TIER, 2000, signal));
     if (result?.kind === "quiet" && lineFromPending(id, found))
       return;
@@ -2032,7 +2527,7 @@ function createCore(options) {
       found.line = `HarnessIM: ${result.toolsUpdate}`;
   }
   function bound(id) {
-    return Boolean(loadState(deps.dataDir, id).wake?.token);
+    return Boolean(loadState(deps.dataDir, id).wake?.token) || Boolean(tracks.get(id)?.helper);
   }
   function noteModel(id, model) {
     if (stopped || typeof model !== "string")
@@ -2071,7 +2566,7 @@ function createCore(options) {
     try {
       const state = loadState(deps.dataDir, id);
       let line;
-      if (!state.wake || state.wake.dead) {
+      if ((!state.wake || state.wake.dead) && !tracks.get(id)?.helper) {
         const hint = resolveIdentity(undefined, findProjectFile(cwdOf(id))?.file, loadDepsConfig(deps));
         line = hint ? `${NOT_WATCHING} This project's identity is ${describeIdentity(hint)}.` : NOT_WATCHING;
       } else {
@@ -2106,8 +2601,10 @@ function createCore(options) {
   }
   function stop() {
     stopped = true;
-    for (const found of tracks.values())
+    for (const found of tracks.values()) {
       found.loop?.abort();
+      found.helper?.child.kill();
+    }
   }
   return {
     register,
@@ -2121,6 +2618,7 @@ function createCore(options) {
     takeLine,
     startLine,
     bound,
+    wakeGrant,
     flush,
     stop
   };
@@ -2179,21 +2677,21 @@ function partsText(parts) {
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  closeSync as closeSync3,
-  constants,
+  closeSync as closeSync4,
+  constants as constants2,
   fchmodSync as fchmodSync3,
-  fstatSync as fstatSync3,
+  fstatSync as fstatSync4,
   linkSync,
   mkdirSync as mkdirSync5,
-  openSync as openSync3,
+  openSync as openSync4,
   readSync as readSync2,
   renameSync as renameSync2,
-  statSync as statSync3,
+  statSync as statSync4,
   unlinkSync,
   writeSync as writeSync3
 } from "node:fs";
 import { release } from "node:os";
-import { dirname as dirname2, isAbsolute, join as join10, win32 } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join10, win32 as win322 } from "node:path";
 var INSTALL_HEADER = "X-HarnessIM-Install";
 var OS_HEADER = "X-HarnessIM-Client-OS";
 var INSTALL_FILE = "install-id";
@@ -2203,8 +2701,8 @@ var READ_MAX = 4096;
 function readSmallFile(path) {
   let fd;
   try {
-    fd = openSync3(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    const st = fstatSync3(fd);
+    fd = openSync4(path, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0) | (constants2.O_NONBLOCK ?? 0));
+    const st = fstatSync4(fd);
     if (!st.isFile() || st.size > READ_MAX)
       return;
     const buf = Buffer.alloc(st.size);
@@ -2220,7 +2718,7 @@ function readSmallFile(path) {
     return;
   } finally {
     if (fd !== undefined)
-      closeSync3(fd);
+      closeSync4(fd);
   }
 }
 function realDeps() {
@@ -2233,13 +2731,13 @@ function realDeps() {
     createPrivate: (path, text, replace = false) => {
       mkdirSync5(dirname2(path), { recursive: true });
       const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-      const fd = openSync3(tmp, "wx", 384);
+      const fd = openSync4(tmp, "wx", 384);
       try {
         try {
           fchmodSync3(fd, 384);
           writeSync3(fd, text);
         } finally {
-          closeSync3(fd);
+          closeSync4(fd);
         }
         if (replace)
           renameSync2(tmp, path);
@@ -2264,7 +2762,7 @@ function realDeps() {
     cwd: process.cwd(),
     isFile: (path) => {
       try {
-        return statSync3(path).isFile();
+        return statSync4(path).isFile();
       } catch {
         return false;
       }
@@ -2361,11 +2859,11 @@ function addToConfigServer(config, add, env) {
   server.headers = mergeHeaders(own, add);
 }
 
-import { createHash as createHash2, randomBytes as randomBytes3 } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes3 } from "node:crypto";
 import { hostname } from "node:os";
 import { basename } from "node:path";
 
-import { createHash, randomBytes as randomBytes2, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash2, randomBytes as randomBytes2, randomUUID as randomUUID2 } from "node:crypto";
 
 var COMMAND_TOOLS = new Set(["Bash", "PowerShell"]);
 
@@ -2402,7 +2900,7 @@ var DECISION_BUDGET_MS = 5000;
 var MIN_ANSWER_S = 15;
 function callHash(toolInput) {
   const canonical = (value) => Array.isArray(value) ? value.map(canonical) : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, inner]) => [key, canonical(inner)])) : value;
-  return createHash("sha256").update(JSON.stringify(canonical(toolInput) ?? null)).digest("hex").slice(0, 16);
+  return createHash2("sha256").update(JSON.stringify(canonical(toolInput) ?? null)).digest("hex").slice(0, 16);
 }
 function redact(text) {
   return text.replace(/\b([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/g, "$1=…").replace(/(--?[A-Za-z0-9_-]*(?:token|secret|passw(?:or)?d|key|auth)[A-Za-z0-9_-]*)(\s+)(\S+)/gi, "$1$2…").replace(/\b((?:proxy-)?authorization|cookie|x-api-key)\s*:\s*[^'"\n]*/gi, "$1: …").replace(/\b(bearer|basic)\s+[^\s'"…]+/gi, "$1 …").replace(/\b(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/g, "$1…@").replace(/\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|glpat|xox[abpros]|hk|wt|hst|AKIA|ASIA|AIza|ya29|eyJ)[-_.A-Za-z0-9]{8,}/g, "…").replace(/[A-Fa-f0-9]{24,}/g, "…").replace(/(?=[A-Za-z0-9+_-]*\d)(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{32,}={0,2}/g, "…");
@@ -2535,13 +3033,43 @@ function serverRequestId(id) {
   const mapped = id.replace(/[^A-Za-z0-9-]/g, "-");
   if (SERVER_REQUEST_ID.test(mapped))
     return mapped;
-  return `per-${createHash2("sha256").update(id).digest("hex").slice(0, 32)}`;
+  return `per-${createHash3("sha256").update(id).digest("hex").slice(0, 32)}`;
 }
 function replyOf(permission) {
   const reply = record2(permission)?.reply;
   if (typeof reply !== "function")
     return;
   return (input) => reply.call(permission, input);
+}
+var DECISION_STATES = [
+  "pending",
+  "allow_once",
+  "allow_always",
+  "deny",
+  "answered",
+  "gone"
+];
+async function readDecisionWith(deps, wake, request, nonce) {
+  const fetchImpl = deps.fetch ?? ((input, init) => fetch(input, init));
+  return withDeadline(DECISION_BUDGET_MS, undefined, async (signal) => {
+    const response = await fetchImpl(decisionUrl(deps, wake.url, request, nonce), {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${wake.token}`,
+        accept: "application/json"
+      },
+      signal
+    });
+    if (response.status === 401)
+      return { state: "gone" };
+    if (!response.ok)
+      return;
+    const body = await response.json().catch(() => ({}));
+    const state = body?.state;
+    if (typeof state !== "string" || !DECISION_STATES.includes(state))
+      return;
+    return { state };
+  });
 }
 var realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function createRelay(options) {
@@ -2556,6 +3084,13 @@ function createRelay(options) {
       bound: true,
       status
     });
+  }
+  async function grantOf(sessionId) {
+    try {
+      return await options.grant?.(sessionId);
+    } catch {
+      return;
+    }
   }
   async function post(wake, body, budgetMs) {
     const fetchImpl = deps.fetch ?? ((url, init) => fetch(url, init));
@@ -2588,7 +3123,10 @@ function createRelay(options) {
     for (const entry of open.values())
       if (entry.sessionId === sessionId)
         return;
-    await post(last.wake, { waiting: false }, CLEAR_BUDGET_MS);
+    const wake = last.wake ?? await grantOf(sessionId);
+    if (wake === undefined)
+      return;
+    await post(wake, { waiting: false }, CLEAR_BUDGET_MS);
   }
   async function answer(asked, decision) {
     try {
@@ -2611,7 +3149,8 @@ function createRelay(options) {
     const serverId = serverRequestId(asked.requestId);
     let waited = 0;
     while (!entry.abort.signal.aborted && waited < budgetMs && clock() < until) {
-      const decision = await readDecision(deps, asked.sessionId, serverId, nonce);
+      const granted = entry.wake === undefined ? await grantOf(asked.sessionId) : undefined;
+      const decision = entry.wake !== undefined ? await readDecision(deps, asked.sessionId, serverId, nonce) : granted === undefined ? undefined : await readDecisionWith(deps, granted, serverId, nonce);
       if (entry.abort.signal.aborted)
         return;
       if (decision?.state === "gone")
@@ -2631,18 +3170,18 @@ function createRelay(options) {
     if (open.has(found.requestId))
       return;
     const wake = loadState(deps.dataDir, found.sessionId).wake;
-    if (!wake || wake.dead)
+    if (wake?.dead)
+      return;
+    const kept = wake ? { token: wake.token, ...wake.url ? { url: wake.url } : {} } : undefined;
+    const wakeRef = kept ?? await grantOf(found.sessionId);
+    if (!wakeRef || open.has(found.requestId))
       return;
     const budgetS = waitSeconds(deps);
     if (budgetS < MIN_ANSWER_S)
       return;
-    const wakeRef = {
-      token: wake.token,
-      ...wake.url ? { url: wake.url } : {}
-    };
     const entry = {
       sessionId: found.sessionId,
-      wake: wakeRef,
+      ...kept ? { wake: kept } : {},
       abort: new AbortController
     };
     open.set(found.requestId, entry);
@@ -2708,7 +3247,7 @@ var INBOX = INBOX_CANDIDATES.find((path) => existsSync2(path)) ?? "";
 var cores = new Map;
 function readInbox() {
   try {
-    return readFileSync5(INBOX, "utf8").trim() || undefined;
+    return readFileSync6(INBOX, "utf8").trim() || undefined;
   } catch {
     return;
   }
@@ -2746,7 +3285,9 @@ function coreFor(directory, options, wake, version, ackOnSend) {
     wake,
     ...version ? { version } : {},
     ...ackOnSend ? { ackOnSend } : {},
-    ...options.pause ? { pause: options.pause } : {}
+    ...options.pause ? { pause: options.pause } : {},
+    ...options.cli ? { cli: options.cli } : {},
+    ...options.endpointToken ? { endpointToken: options.endpointToken } : {}
   });
   cores.set(directory, created);
   return created;
@@ -2860,6 +3401,7 @@ function createSetup(options = {}) {
         ...options.fetch ? { fetch: options.fetch } : {}
       }),
       ...reply ? { reply } : {},
+      grant: (id) => core.wakeGrant(id),
       ...options.relaySleep ? { sleep: options.relaySleep } : {}
     });
     const clearWaiting = (id) => {
@@ -2944,10 +3486,11 @@ function createSetup(options = {}) {
     };
   };
 }
+var cli = createCliWake();
 var plugin = {
   id: "harnessim",
-  server: createServer(),
-  setup: createSetup()
+  server: createServer({ cli }),
+  setup: createSetup({ cli })
 };
 var plugin_default = plugin;
 export {

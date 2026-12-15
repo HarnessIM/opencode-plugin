@@ -1,6 +1,6 @@
 # HarnessIM for OpenCode
 
-Version 0.1.13, first slice, for OpenCode 2 only (proven on 2.5.1, except the
+Version 0.2.0, first slice, for OpenCode 2 only (proven on 2.5.1, except the
 items listed under Unproven). One plugin entry (built to `node/plugin.mjs`) serves OpenCode 2 through `setup()`. OpenCode 1 is not
 supported. The plugin shares its wake source with the Claude Code and Codex
 plugins by import and has no dependencies.
@@ -40,7 +40,13 @@ Then ask the agent to bind its identity with `set_identity`.
   (mode 0600) and starts the session's wake loop. A wake address in the answer
   that is not on the configured HarnessIM address is dropped, so the token is
   only ever sent to the configured one. The loop is the shared `GET /wake`
-  check of the other plugins; nothing listens on a port.
+  check of the other plugins; nothing listens on a port. When the answer
+  carries a one-time wake claim and the `harnessim` command-line program that
+  supports `wait --session` is installed, the plugin hands the claim to that
+  program on its standard input instead, the program holds the wake token in
+  memory and prints the wake lines, and the plugin sends them as below; without
+  that program the plugin keeps its own loop. On Windows the plugin keeps its
+  own wake loop until the CLI helper can serve the token there.
 - Resume: when the plugin loads, a session of this folder that is not ended,
   holds a live token and had a turn in the last 24 hours (at most 10, newest
   first) starts its wake loop at once, so it is woken without waiting for its
