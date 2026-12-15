@@ -479,7 +479,7 @@ class WakeClient {
   }
 }
 
-var VERSION = "0.17.1";
+var VERSION = "0.17.2";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 async function heldWake(deps, sessionId) {
@@ -613,7 +613,7 @@ function identityLostNotice(identity) {
 }
 function takenOverNotice(identity) {
   const arg = rebindArgument(identity);
-  const rule = "this agent name is now held by a newer session; STOP using it; tell your person; do not bind it again unless they ask.";
+  const rule = "this agent name is now held by a newer session; STOP using it; tell your operator; do not bind it again unless they ask.";
   return arg === undefined ? `HarnessIM: ${rule}` : `HarnessIM: @${arg} was taken over: ${rule}`;
 }
 function lostNoticeOf(state) {
@@ -1356,7 +1356,7 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join as join7, win32 } from "node:path";
 
-var VERSION2 = "0.3.0";
+var VERSION2 = "0.3.1";
 var CLIENT_VERSION = `codex/${VERSION2}`;
 var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `harnessim` MCP server), not the apps connector's HarnessIM tools.";
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
@@ -1387,7 +1387,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.6";
+var VERSION3 = "0.2.8";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -2098,11 +2098,13 @@ function pruneDead(dataDir, proc, keep, now, maxAgeMs = PRUNE_AFTER_MS) {
 
 var LIVE_OFF_NOTICE = "HarnessIM: live delivery is off in this session. Call set_identity again to turn it on.";
 var LIVE_REFUSED_NOTICE = "HarnessIM: live delivery did not start: the wake claim was refused (used, late or not issued). Call set_identity again.";
-var TAKEN_OVER_NOTICE = "HarnessIM: another session now holds this identity, so live delivery here has stopped. Do not call set_identity again unless the person asks.";
+var TAKEN_OVER_NOTICE = "HarnessIM: another session now holds this identity, so live delivery here has stopped. Do not call set_identity again unless the operator asks.";
+var TAKEN_OVER_NOTICE_PERSON = TAKEN_OVER_NOTICE.replace("the operator asks", "the person asks");
 var DELIVERY_NOTICE = /^HarnessIM live delivery is /;
 var LOST_LINE = /^HarnessIM: this session lost its identity /;
 var INBOX_TAIL = / - run harnessim inbox$/;
 var NOTES_MAX = 4;
+var HANDED_LOG_MAX = 3;
 var RESTART_FIRST_MS = 5000;
 var RESTART_CAP_MS = 60000;
 var PENDING_POLL_MS = 1000;
@@ -2275,6 +2277,7 @@ function createCore(options) {
     delete found.pending;
     delete found.line;
     delete found.notes;
+    delete found.handed;
     const at = new Date(clock()).toISOString();
     try {
       updateState(deps.dataDir, id, (state) => {
@@ -2506,8 +2509,10 @@ function createCore(options) {
     if (!found || found.sending)
       return;
     found.status = status;
-    if (status === "idle")
+    if (status === "idle") {
+      delete found.held;
       flush(id);
+    }
   }
   function seen(type, id) {
     if (stopped || !EVENT_NAME.test(type))
@@ -2759,6 +2764,10 @@ function createCore(options) {
     const text = oneLine(line.replace(INBOX_TAIL, ""), 500);
     if (text === "")
       return;
+    if (text === TAKEN_OVER_NOTICE || text === TAKEN_OVER_NOTICE_PERSON) {
+      takenOver(id);
+      return;
+    }
     if (DELIVERY_NOTICE.test(text)) {
       owe(id, text, "delivery");
       return;
@@ -2871,6 +2880,7 @@ ${text}` : text;
     const found = tracks.get(id);
     if (!found)
       return;
+    delete found.held;
     const woke = await turn(id, found, text);
     const spoke = found.line !== undefined ? "said" : "empty";
     const status = woke ? "woke" : spoke;
@@ -3015,6 +3025,22 @@ ${text}` : text;
     return lines.length === 0 ? undefined : lines.join(`
 `);
   }
+  function contextLine(id) {
+    const found = tracks.get(id);
+    const fresh = takeLine(id);
+    if (!found)
+      return fresh;
+    if (fresh?.includes(TAKEN_OVER_NOTICE))
+      found.held = TAKEN_OVER_NOTICE;
+    const line = fresh ?? found.held;
+    if (line?.includes(TAKEN_OVER_NOTICE)) {
+      const count = (found.handed ?? 0) + 1;
+      found.handed = count;
+      if (count <= HANDED_LOG_MAX)
+        say(id, "TakenOverDelivered", `request:${count}`);
+    }
+    return line;
+  }
   function stop() {
     stopped = true;
     for (const found of tracks.values()) {
@@ -3035,6 +3061,7 @@ ${text}` : text;
     beforeTurn,
     noteModel,
     takeLine,
+    contextLine,
     startLine,
     bound,
     wakeGrant,
@@ -3806,7 +3833,7 @@ ${line}`;
       },
       "experimental.chat.system.transform": async (hook, output) => {
         await guard(() => {
-          const line = hook?.sessionID ? core.takeLine(hook.sessionID) : undefined;
+          const line = hook?.sessionID ? core.contextLine(hook.sessionID) : undefined;
           if (line && Array.isArray(output?.system))
             output.system.push(line);
         });
@@ -3887,7 +3914,7 @@ function createSetup(options = {}) {
       const start = core.startLine(event.sessionID);
       if (start)
         event.system.push({ type: "text", text: start });
-      const line = core.takeLine(event.sessionID);
+      const line = core.contextLine(event.sessionID);
       if (line)
         event.system.push({ type: "text", text: line });
       if (inbox && core.bound(event.sessionID))
