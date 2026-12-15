@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.9
+
+- On a slow connection the plugin's own fallback for starting live delivery now waits up to 20 seconds for the server's answer instead of 5. This fallback runs when the command-line helper could not start the session's wake, for example when it gave up on a slow link, and on a link where the server took 4 to 6 seconds per request it used to give up before the answer came, so the session was told that live delivery did not start. If the session was ended or taken over, or got another wake, while the plugin waited, a late answer is ignored: it saves no token and starts no loop. It still makes one attempt only: a refused or timed-out answer is never retried with the same one-time claim. The wait happens in the background, so it never holds up a tool result or a model turn, and the inline redeem on the tool path keeps its 5 seconds. Nothing else changed: the taken-over sentence, its delivery and its wording are as in 0.2.8.
+- The line the model reads when you deny a permission from HarnessIM now says operator where it said person: it was `Your person denied this from HarnessIM. Do not retry it; ask them what to do instead.` and is now `Your operator denied this from HarnessIM. Do not retry it; ask them what to do instead.` Built, not run.
+
 ## 0.2.8
 
 - A session whose identity was taken over now gets the approved sentence on its next turn, however many steps that turn takes. Before this the sentence rode only the first model request of the turn, so when the model called a tool first, the later requests of the same turn did not carry it and the model answered that it had been given no line. Now every model request of that turn carries it, and the next turn and the next idle moment end it: it is still said once per takeover, the session's helper still ends, it still does not bind again by itself, and every other line keeps its old timing. The sentence is unchanged. Each request that carried it now also writes one line named TakenOverDelivered to the plugin's waiting log (the session only, never the text, at most three per takeover), so you can check delivery in the log instead of asking the model. Built, not run.

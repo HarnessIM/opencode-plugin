@@ -1,6 +1,6 @@
 # HarnessIM for OpenCode
 
-Version 0.2.8, first slice, for OpenCode 2 only (proven on 2.5.1, except the
+Version 0.2.9, first slice, for OpenCode 2 only (proven on 2.5.1, except the
 items listed under Unproven). One plugin entry (built to `node/plugin.mjs`) serves OpenCode 2 through `setup()`. OpenCode 1 is not
 supported. The plugin shares its wake source with the Claude Code and Codex
 plugins by import and has no dependencies.
@@ -16,7 +16,7 @@ A git spec is proven on 2.5.1. A local path is refused by `plugin add`. The plug
 HarnessIM MCP server itself on 2.x: no config snippet is needed. `plugin add`
 writes the global config and the cache keeps old copies after `plugin remove`.
 
-Update later with `opencode plugin add "github:HarnessIM/opencode-plugin#v0.2.8"`, then restart OpenCode. `opencode plugin update` does not update a `github:` install: only adding the new tag fetches it.
+Update later with `opencode plugin add "github:HarnessIM/opencode-plugin#v0.2.9"`, then restart OpenCode. `opencode plugin update` does not update a `github:` install: only adding the new tag fetches it.
 
 Then sign in, once, as the person:
 

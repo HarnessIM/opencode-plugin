@@ -1387,7 +1387,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.8";
+var VERSION3 = "0.2.9";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -2104,6 +2104,7 @@ var DELIVERY_NOTICE = /^HarnessIM live delivery is /;
 var LOST_LINE = /^HarnessIM: this session lost its identity /;
 var INBOX_TAIL = / - run harnessim inbox$/;
 var NOTES_MAX = 4;
+var OWN_REDEEM_TIMEOUT_MS = 20000;
 var HANDED_LOG_MAX = 3;
 var RESTART_FIRST_MS = 5000;
 var RESTART_CAP_MS = 60000;
@@ -2836,11 +2837,14 @@ ${text}` : text;
     const found = tracks.get(id);
     if (stopped || !found || found.helper)
       return;
+    const before = loadState(deps.dataDir, id).wake?.token;
     const grant = onBase(await redeemWakeClaim(claim, {
       ...deps.fetch ? { fetch: deps.fetch } : {},
-      fallbackUrl: `${loadConfig(deps.env).baseUrl}/wake`
+      fallbackUrl: `${loadConfig(deps.env).baseUrl}/wake`,
+      timeoutMs: OWN_REDEEM_TIMEOUT_MS
     }));
-    const current = !stopped && tracks.get(id) === found && !found.helper;
+    const after = loadState(deps.dataDir, id);
+    const current = !stopped && tracks.get(id) === found && !found.helper && !readRuntime(deps.dataDir, id)?.ended && !after.identityLost && after.wake?.token === before;
     if (!grant || !current) {
       say(id, "SetIdentity", "no_wake:claim_failed");
       if (!grant && current)
@@ -3429,7 +3433,7 @@ function answerWaitSeconds(deps) {
 var PLANNING_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
 
 var MAX_WAIT_S = 55;
-var DENY_MESSAGE = "Your person denied this from HarnessIM. Do not retry it; ask them what to do instead.";
+var DENY_MESSAGE = "Your operator denied this from HarnessIM. Do not retry it; ask them what to do instead.";
 function record2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 }
