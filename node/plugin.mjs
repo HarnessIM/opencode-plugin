@@ -479,9 +479,13 @@ class WakeClient {
   }
 }
 
-var VERSION = "0.16.40";
+var VERSION = "0.17.0";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+async function heldWake(deps, sessionId) {
+  const token = await deps.heldToken?.(sessionId);
+  return token === undefined ? undefined : { token };
+}
 function loadDepsConfig(deps) {
   return loadConfig(deps.env);
 }
@@ -902,6 +906,11 @@ function envCandidates(deps) {
 async function checkWake(deps, sessionId, tier, timeoutMs, signal, wait = 0) {
   const at = new Date(deps.now?.() ?? Date.now());
   let state = loadState(deps.dataDir, sessionId, at);
+  if (!state.wake && deps.heldToken) {
+    const held = await deps.heldToken(sessionId);
+    if (held !== undefined)
+      return checkHeld(deps, sessionId, state, held, tier, timeoutMs, signal, wait);
+  }
   if (!state.wake) {
     const recovered = recoverBinding(deps.dataDir, sessionId, envCandidates(deps), at);
     if (recovered.kind === "lost")
@@ -948,6 +957,40 @@ async function checkWake(deps, sessionId, tier, timeoutMs, signal, wait = 0) {
   if (!claimWake(deps.dataDir, sessionId, wake.token, { new: answer.new, since: answer.since }, tier)) {
     return { kind: "quiet", ...held, ...tools };
   }
+  const waiting = deps.channelEvents?.() === true ? withoutChannelCovered(answer.waiting) : answer.waiting;
+  if (waiting === null)
+    return { kind: "quiet", ...held, ...tools };
+  return {
+    kind: "wake",
+    notice: wakeNotice(state.identity, waiting),
+    ...held,
+    ...tools
+  };
+}
+async function checkHeld(deps, sessionId, state, token, tier, timeoutMs, signal, wait) {
+  const nowMs = deps.now?.() ?? Date.now();
+  let answer;
+  try {
+    answer = await wakeClient(deps).check(`${loadDepsConfig(deps).baseUrl}/wake`, token, state.heldSince ?? null, timeoutMs, signal, wait);
+  } catch (error) {
+    if (isRefusal(error) || isTakenOver(error))
+      return { kind: "quiet" };
+    throw error;
+  }
+  noteWakeAnswered(deps, sessionId, tier, nowMs);
+  const held = answer.held === true ? { held: true } : {};
+  const toolsLine = answer.toolsUpdate === undefined ? undefined : claimToolsUpdate(deps.dataDir, sessionId, answer.toolsUpdate, new Date(nowMs));
+  const tools = toolsLine === undefined ? {} : { toolsUpdate: toolsLine };
+  const deliver = updateState(deps.dataDir, sessionId, (current) => {
+    const before = current.heldSince ?? null;
+    current.heldSince = answer.since;
+    const yes = answer.new && answer.since !== before;
+    if (yes)
+      current.lastTier = tier;
+    return yes;
+  }, new Date(nowMs));
+  if (!deliver)
+    return { kind: "quiet", ...held, ...tools };
   const waiting = deps.channelEvents?.() === true ? withoutChannelCovered(answer.waiting) : answer.waiting;
   if (waiting === null)
     return { kind: "quiet", ...held, ...tools };
@@ -1313,7 +1356,7 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join as join7, win32 } from "node:path";
 
-var VERSION2 = "0.2.34";
+var VERSION2 = "0.3.0";
 var CLIENT_VERSION = `codex/${VERSION2}`;
 var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `harnessim` MCP server), not the apps connector's HarnessIM tools.";
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
@@ -1344,7 +1387,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.0";
+var VERSION3 = "0.2.1";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -1838,6 +1881,8 @@ function pruneDead(dataDir, proc, keep, now, maxAgeMs = PRUNE_AFTER_MS) {
   return removed;
 }
 
+var LIVE_OFF_NOTICE = "HarnessIM: live delivery is off in this session. Call set_identity again to turn it on.";
+var LIVE_REFUSED_NOTICE = "HarnessIM: live delivery did not start: the wake claim was refused (used, late or not issued). Call set_identity again.";
 var DELIVERY_NOTICE = /^HarnessIM live delivery is /;
 var INBOX_TAIL = / - run harnessim inbox$/;
 var NOTES_MAX = 4;
@@ -2405,13 +2450,20 @@ ${text}` : text;
     const claim = helper.claim;
     delete helper.claim;
     say(id, "HelperExit", code === null ? "spawn" : `${code}`);
-    if (stopped || !claim)
+    if (stopped)
       return;
+    if (!claim) {
+      owe(id, LIVE_OFF_NOTICE, "helper_died");
+      return;
+    }
     const age = clock() - helper.at;
     const refused = code === 4;
     const unsupported = code === null || code === 1 || code === 2 || code === 0 && age < QUICK_EXIT_MS;
-    if ((refused || unsupported) && age < CLAIM_WINDOW_MS)
+    if ((refused || unsupported) && age < CLAIM_WINDOW_MS) {
       ownLoopFor(id, claim);
+      return;
+    }
+    owe(id, code === 0 ? LIVE_OFF_NOTICE : LIVE_REFUSED_NOTICE, "helper_not_started");
   }
   async function ownLoopFor(id, claim) {
     const found = tracks.get(id);
@@ -2421,8 +2473,11 @@ ${text}` : text;
       ...deps.fetch ? { fetch: deps.fetch } : {},
       fallbackUrl: `${loadConfig(deps.env).baseUrl}/wake`
     }));
-    if (!grant || stopped || tracks.get(id) !== found || found.helper) {
+    const current = !stopped && tracks.get(id) === found && !found.helper;
+    if (!grant || !current) {
       say(id, "SetIdentity", "no_wake:claim_failed");
+      if (!grant && current)
+        owe(id, LIVE_REFUSED_NOTICE, "claim_failed");
       return;
     }
     const at = new Date(clock()).toISOString();
@@ -2942,7 +2997,7 @@ var STATES = [
   "gone"
 ];
 async function readDecision(deps, sessionId, request, nonce) {
-  const wake = loadState(deps.dataDir, sessionId).wake;
+  const wake = loadState(deps.dataDir, sessionId).wake ?? await heldWake(deps, sessionId);
   if (!wake || wake.dead)
     return { state: "gone" };
   const fetchImpl = deps.fetch ?? ((input, i) => fetch(input, i));
