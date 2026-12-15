@@ -1387,7 +1387,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.2";
+var VERSION3 = "0.2.3";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -1892,10 +1892,16 @@ var RESTART_FIRST_MS = 5000;
 var RESTART_CAP_MS = 60000;
 var PENDING_POLL_MS = 1000;
 var RETRY_SEND_MS = 1e4;
+var EVENT_LOG_MS = 60000;
+var EVENT_LOG_NAMES = 64;
+var EVENT_LOG_SESSIONS = 128;
+var EVENT_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+var NO_SESSION = "-";
 function createCore(options) {
   const updates = new Map;
   const deps = sniffPluginUpdate(opencodeDeps(options.deps), updates);
   const tracks = new Map;
+  const eventLog = new Map;
   const pause = options.pause ?? abortableSleep;
   const proc = currentProcess(deps.pidStart, options.alive, options.self);
   const fetchToken = options.endpointToken ?? ((key) => endpointToken(key, realEndpointSeams(deps.env)));
@@ -2288,7 +2294,31 @@ function createCore(options) {
     if (status === "idle")
       flush(id);
   }
+  function seen(type, id) {
+    if (stopped || !EVENT_NAME.test(type))
+      return;
+    const tag = id === undefined ? NO_SESSION : id.slice(-8);
+    const known = eventLog.get(tag);
+    if (!known && eventLog.size >= EVENT_LOG_SESSIONS)
+      return;
+    const names = known ?? new Map;
+    eventLog.set(tag, names);
+    const at = clock();
+    const last = names.get(type);
+    if (last === undefined && names.size >= EVENT_LOG_NAMES)
+      return;
+    if (last !== undefined && at - last < EVENT_LOG_MS)
+      return;
+    names.set(type, at);
+    logLine(deps.dataDir, at, {
+      event: `Event:${type}`,
+      session: tag,
+      bound: id === undefined ? false : isBound(deps.dataDir, id),
+      status: "seen"
+    });
+  }
   function end(id) {
+    eventLog.delete(id.slice(-8));
     const found = tracks.get(id);
     found?.loop?.abort();
     found?.grace?.abort();
@@ -2767,6 +2797,7 @@ ${text}` : text;
     prune,
     setStatus,
     end,
+    seen,
     afterTool,
     beforeTurn,
     noteModel,
@@ -3448,6 +3479,8 @@ function coreFor(directory, options, wake, version, ackOnSend) {
   return created;
 }
 function handle(core, event) {
+  if (event)
+    core.seen(event.type, event.sessionId);
   if (!event?.sessionId)
     return;
   if (event.type === "session.deleted")

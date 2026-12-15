@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3
+
+- The plugin log now records which events OpenCode sends. For each session the name of an event is written the first time it arrives and then at most once a minute, with a short session tag and no event content, so the log shows exactly what OpenCode sends when a terminal is closed. Nothing else changes: OpenCode offers no event or call that says a terminal was closed, so a session whose terminal is gone still keeps its wake helper until the OpenCode process ends. Built, not run.
+
 ## 0.2.2
 
 - A session OpenCode closes now ends its wake helper and its wake loop, and a later close event for it changes nothing. A session whose identity another session took over stops quietly: its helper and loop end, one line goes to the plugin log with no claim or token, and the model is told nothing, so it no longer binds the same identity again and takes the wake from the newer session. A new bind of the same identity from another session always goes through. This holds for sessions of one OpenCode process and folder, and when the server answers the old session's wake check that its identity was taken over. A helper that reports a lost identity is held back for a few seconds, so a bind that is about to arrive can be seen first. Every other lost wake keeps its sentence unchanged. Built, not run.
