@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13
+
+- Two OpenCode processes in one folder no longer take over each other's sessions. Each session's `opencode.json` now records the OpenCode process that holds it (pid and process start time), and the start-up resume adopts only a session whose recorded process is gone: a recycled pid (another start time) counts as gone, a process still running never loses a session, and a session with a dead owner is taken by exactly one new process (the claim is made under the session lock). Before this the second process started wake loops for the first one's sessions, claimed its wake token and flipped its identity. At start the plugin also removes session folders untouched for 7 days (the Claude Code plugin's rule), never one a running process holds. Built, not run.
+
 ## 0.1.12
 
 - The README names the update command: `opencode plugin update`.
