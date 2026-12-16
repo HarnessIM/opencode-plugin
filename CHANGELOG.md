@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11
+
+- The plugin no longer re-arms sessions with a saved token when OpenCode loads; a loop starts at a typed turn, or at `set_identity`; a `session.created` event only tracks the session.
+
 ## 0.2.10
 
 - On Windows the plugin now starts the `harnessim` command-line helper for a session, as on Mac and Linux, and reads the helper's wake token from its local endpoint. It reads the helper's process start time fresh on Windows and trusts the endpoint only while that pid still has the recorded start. On Windows the plugin runs no wake loop of its own: with no program, an old one or a refusal it redeems nothing, saves no token and starts no loop, and says once, in the line it already uses for the wake state, that messages will not wake the session and that the operator should install or update the HarnessIM CLI. What turns a helper line into a turn stays. Mac and Linux keep their own loop as the fallback. Built, not run.

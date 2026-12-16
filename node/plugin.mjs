@@ -26,8 +26,6 @@ function loadConfig(env) {
 }
 
 import { randomUUID } from "node:crypto";
-import { readdirSync as readdirSync4 } from "node:fs";
-import { join as join9 } from "node:path";
 
 var DEFAULT_BACKOFF = {
   baseMs: 1000,
@@ -479,7 +477,7 @@ class WakeClient {
   }
 }
 
-var VERSION = "0.17.5";
+var VERSION = "0.17.6";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 async function heldWake(deps, sessionId) {
@@ -1417,6 +1415,8 @@ async function wakeGrantFromSetIdentity(toolResponse, options) {
   return claim ? redeemWakeClaim(claim, options) : undefined;
 }
 
+var TYPED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
 var PLUGIN_MCP_URL = `${DEFAULT_BASE_URL}/mcp`;
 
 var AUTH_CODES = new Set([
@@ -1516,7 +1516,7 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join as join7, win32 as win322 } from "node:path";
 
-var VERSION2 = "0.3.3";
+var VERSION2 = "0.3.4";
 var CLIENT_VERSION = `codex/${VERSION2}`;
 var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `harnessim` MCP server), not the apps connector's HarnessIM tools.";
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
@@ -1547,15 +1547,13 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.10";
+var VERSION3 = "0.2.11";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
 var PROMPT_TIER = "opencode-prompt";
 var SESSION_ID = /^[A-Za-z0-9_.-]{1,128}$/;
 var SET_IDENTITY_TOOL = /^harnessim_set_identity$/;
-var RESUME_WINDOW_MS = 24 * 60 * 60 * 1000;
-var RESUME_MAX = 10;
 function dataDirectory(env = process.env) {
   const share = env.XDG_DATA_HOME && env.XDG_DATA_HOME.length > 0 ? env.XDG_DATA_HOME : join7(homedir(), ".local", "share");
   return join7(share, "opencode", "harnessim-opencode");
@@ -2229,9 +2227,6 @@ function holds(proc, owner) {
   const now = proc.startOf(owner.pid);
   return now === undefined || now === owner.start;
 }
-function heldByOther(proc, owner) {
-  return owner !== undefined && !isSelf(proc, owner) && holds(proc, owner);
-}
 function pruneDead(dataDir, proc, keep, now, maxAgeMs = PRUNE_AFTER_MS) {
   const root = join8(dataDir, "sessions");
   const removed = [];
@@ -2347,7 +2342,7 @@ function createCore(options) {
       });
     } catch {}
   }
-  function register(id, directory, created) {
+  function register(id, directory, created, typed = created) {
     if (stopped || !SESSION_ID.test(id))
       return;
     const known = tracks.has(id);
@@ -2370,7 +2365,8 @@ function createCore(options) {
         return;
       });
     }
-    startLoop(id);
+    if (typed)
+      startLoop(id);
   }
   function startLoop(id) {
     const found = tracks.get(id);
@@ -2742,60 +2738,6 @@ function createCore(options) {
       return { token: grant.token };
     }
   }
-  function resume() {
-    if (stopped || !own)
-      return;
-    let names;
-    try {
-      names = readdirSync4(join9(deps.dataDir, "sessions"));
-    } catch {
-      return;
-    }
-    const floor = clock() - RESUME_WINDOW_MS;
-    const found = [];
-    for (const id of names) {
-      try {
-        if (!SESSION_ID.test(id) || tracks.has(id))
-          continue;
-        const known = readRuntime(deps.dataDir, id);
-        if (!known || known.ended || known.cwd !== deps.cwd)
-          continue;
-        if (heldByOther(proc, known.owner))
-          continue;
-        const wake = loadState(deps.dataDir, id).wake;
-        if (!wake?.token || wake.dead)
-          continue;
-        const at = readLastTurnAt(deps.dataDir, id) ?? known.startedAt ?? 0;
-        if (at >= floor)
-          found.push({ id, at });
-      } catch {}
-    }
-    found.sort((a, b) => b.at - a.at);
-    let taken = 0;
-    for (const { id } of found) {
-      if (taken >= RESUME_MAX)
-        break;
-      if (!claim(id))
-        continue;
-      taken += 1;
-      track(id, deps.cwd, "idle");
-      startLoop(id);
-    }
-  }
-  function claim(id) {
-    let won = false;
-    try {
-      changeRuntime(deps.dataDir, id, deps.cwd, (value) => {
-        if (value.ended)
-          return;
-        if (heldByOther(proc, value.owner))
-          return;
-        value.owner = proc.self;
-        won = true;
-      });
-    } catch {}
-    return won;
-  }
   function prune() {
     if (stopped)
       return [];
@@ -2811,7 +2753,7 @@ function createCore(options) {
     const identity = identityFromSetIdentity(args, response);
     if (!identity)
       return;
-    register(id, undefined, false);
+    register(id, undefined, false, true);
     const claim = wakeFromSetIdentity(response) ? undefined : claimFromSetIdentity(response);
     const helped = claim !== undefined && options.cli !== undefined ? await startHelper(id, identity, claim) : false;
     const grant = helped || !own ? undefined : onBase(await wakeGrantFromSetIdentity(response, {
@@ -3058,7 +3000,7 @@ ${text}` : text;
   async function beforeTurn(id, text) {
     if (stopped)
       return;
-    register(id, undefined, false);
+    register(id, undefined, false, true);
     const found = tracks.get(id);
     if (!found)
       return;
@@ -3242,7 +3184,6 @@ ${text}` : text;
   }
   return {
     register,
-    resume,
     prune,
     setStatus,
     end,
@@ -3328,7 +3269,7 @@ import {
   writeSync as writeSync3
 } from "node:fs";
 import { release } from "node:os";
-import { dirname as dirname2, isAbsolute as isAbsolute2, join as join10, win32 as win323 } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join9, win32 as win323 } from "node:path";
 var INSTALL_HEADER = "X-HarnessIM-Install";
 var OS_HEADER = "X-HarnessIM-Client-OS";
 var INSTALL_FILE = "install-id";
@@ -3415,7 +3356,7 @@ function realDeps() {
   };
 }
 function installId(dataDir, d) {
-  const path = join10(dataDir, INSTALL_FILE);
+  const path = join9(dataDir, INSTALL_FILE);
   const have = d.readText(path)?.trim();
   if (have !== undefined && INSTALL_ID.test(have))
     return have;
@@ -3958,7 +3899,7 @@ function handle(core, event) {
   if (event.child)
     return;
   if (event.type === "session.created")
-    return core.register(event.sessionId, event.directory, true);
+    return core.register(event.sessionId, event.directory, true, false);
   if (event.status)
     core.setStatus(event.sessionId, event.status);
 }
@@ -3980,7 +3921,6 @@ function createServer(options = {}) {
       if (field2(result, "error"))
         throw new Error("promptAsync refused");
     }, () => clientVersion(input.client));
-    guard(() => core.resume());
     guard(() => core.prune());
     watchClients(options);
     return {
@@ -4125,7 +4065,6 @@ function createSetup(options = {}) {
         event.result?.content
       ]);
     })));
-    guard(() => core.resume());
     guard(() => core.prune());
     watchClients(options);
     const url = `${loadConfig(env).baseUrl}/mcp`;
