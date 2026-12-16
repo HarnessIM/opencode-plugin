@@ -1,6 +1,6 @@
 # HarnessIM for OpenCode
 
-Version 0.2.11, first slice, for OpenCode 2 only (proven on 2.5.1, except the
+Version 0.2.12, first slice, for OpenCode 2 only (proven on 2.5.1, except the
 items listed under Unproven). One plugin entry (built to `node/plugin.mjs`) serves OpenCode 2 through `setup()`. OpenCode 1 is not
 supported. The plugin shares its wake source with the Claude Code and Codex
 plugins by import and has no dependencies.
@@ -16,7 +16,7 @@ A git spec is proven on 2.5.1. A local path is refused by `plugin add`. The plug
 HarnessIM MCP server itself on 2.x: no config snippet is needed. `plugin add`
 writes the global config and the cache keeps old copies after `plugin remove`.
 
-Update later with `opencode plugin add "github:HarnessIM/opencode-plugin#v0.2.11"`, then restart OpenCode. `opencode plugin update` does not update a `github:` install: only adding the new tag fetches it.
+Update later with `opencode plugin add "github:HarnessIM/opencode-plugin#v0.2.12"`, then restart OpenCode. `opencode plugin update` does not update a `github:` install: only adding the new tag fetches it.
 
 Then sign in, once, as the person:
 
@@ -36,23 +36,18 @@ Then ask the agent to bind its identity with `set_identity`.
   with client `opencode`, the plugin version and the OpenCode version.
 - Identity: the after-tool hook reads the result of the tool named exactly
   `harnessim_set_identity` (the server named `harnessim`; a tool of any other
-  server is ignored), keeps the identity and the wake token in `state.json`
-  (mode 0600) and starts the session's wake loop. A wake address in the answer
-  that is not on the configured HarnessIM address is dropped, so the token is
-  only ever sent to the configured one. The loop is the shared `GET /wake`
-  check of the other plugins; nothing listens on a port. When the answer
-  carries a one-time wake claim and the `harnessim` command-line program that
-  supports `wait --session` is installed, the plugin hands the claim to that
-  program on its standard input instead, the program holds the wake token in
-  memory and prints the wake lines, and the plugin sends them as below; without
-  that program the plugin keeps its own loop on Mac and Linux. On Windows it
-  runs no loop of its own: it finds `harnessim.exe`, reads the helper's start
-  time fresh, and with no usable program says that messages will not wake the
-  session and that the operator should install or update the HarnessIM CLI.
-- Resume: when the plugin loads, a session of this folder that is not ended,
-  holds a live token and had a turn in the last 24 hours (at most 10, newest
-  first) starts its wake loop at once, so it is woken without waiting for its
-  first turn.
+  server is ignored) and keeps the identity in `state.json` (mode 0600). The
+  plugin runs no wake loop of its own and keeps no wake token on any system:
+  when the answer carries a one-time wake claim and the `harnessim`
+  command-line program that supports `wait --session` is installed, the plugin
+  hands the claim to that program on its standard input, the program holds the
+  wake token in memory and prints the wake lines, and the plugin sends them as
+  below. It finds `harnessim` (`harnessim.exe` on Windows, with the helper's
+  start time read fresh), and with no usable program says that messages will
+  not wake the session and that the operator should install or update the
+  HarnessIM CLI.
+- Resume: when the plugin loads, a session of this folder is only tracked; it
+  asks the server nothing and starts no helper until its next `set_identity`.
 - Wake: when something waits and the session is idle, the plugin sends the same
   fixed prompt as the Codex plugin with `ctx.session.synthetic`, with the
   one-line wake notice the Claude plugin shows as its `description`, which the

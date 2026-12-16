@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.12
+
+- The plugin redeems no wake claim, keeps no wake token and runs no loop of its own on any system: the wake runs only through the `harnessim` command-line helper (`harnessim hook wake`), which the plugin starts from the `set_identity` claim and whose lines it sends to the idle session. With no usable program the plugin says the one missing-CLI sentence, only when no helper started. A resumed session is only tracked. Publish with or after the CLI that carries (beta.48).
+
 ## 0.2.11
 
 - The plugin no longer re-arms sessions with a saved token when OpenCode loads; a loop starts at a typed turn, or at `set_identity`; a `session.created` event only tracks the session.
