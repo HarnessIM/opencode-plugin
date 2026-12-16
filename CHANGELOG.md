@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- No layout change: the plugin already ships one JavaScript file. It stays `node/plugin.mjs`, because OpenCode loads it through the package's `exports` as a plugin module (it has no hook, headers or wait job to run), the release tooling and the published repository name that path, and a proof on OpenCode 2.5.1 showed a plugin file's name decides whether it loads. Version raised with the other plugins.
+
 ## 0.2.13
 
 - Each OpenCode tab binds and wakes as its own identity. OpenCode already sends the tab's session id on every tool call; the server now gives each tab its own session under the window's connection, so a second tab's `set_identity` is no longer refused as already bound to the first tab's identity. The plugin's own code is unchanged: its wake helper was already keyed by OpenCode session id and ends with its tab. Toolsets a tab enables are shared across tabs. Needs the server change to be deployed; publish after it.

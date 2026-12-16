@@ -493,7 +493,7 @@ class WakeClient {
   }
 }
 
-var VERSION = "0.18.0";
+var VERSION = "0.20.1";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 async function heldWake(deps, sessionId) {
@@ -527,14 +527,6 @@ async function withDeadline(ms, fallback, run) {
   } finally {
     clearTimeout(timer);
   }
-}
-
-var NOT_WATCHING = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed.";
-var RECONNECT_FIRST = "reconnect the HarnessIM MCP server first if HarnessIM tools are missing";
-var REFUSED = "HarnessIM plugin: this session's wake token was refused (its MCP session " + "ended, or another set_identity replaced it). Call set_identity again to " + `resume live notifications (${RECONNECT_FIRST}).`;
-var WAKE_ONLY = "This plugin tells the session when something is waiting for its " + "identity: call check_notifications then, not after every task.";
-function boundNotice(who, waiting = "") {
-  return `HarnessIM plugin: live notifications now follow ${who} in this session.${waiting} ${WAKE_ONLY}`;
 }
 
 var REVIVE_WINDOW_MS = 10 * 60000;
@@ -879,6 +871,14 @@ function rotate(path) {
   chmodSync2(path, 384);
 }
 
+var NOT_WATCHING = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed.";
+var RECONNECT_FIRST = "reconnect the HarnessIM MCP server first if HarnessIM tools are missing";
+var REFUSED = "HarnessIM plugin: this session's wake token was refused (its MCP session " + "ended, or another set_identity replaced it). Call set_identity again to " + `resume live notifications (${RECONNECT_FIRST}).`;
+var WAKE_ONLY = "This plugin tells the session when something is waiting for its " + "identity: call check_notifications then, not after every task.";
+function boundNotice(who, waiting = "") {
+  return `HarnessIM plugin: live notifications now follow ${who} in this session.${waiting} ${WAKE_ONLY}`;
+}
+
 var TOKEN = /^wt_[A-Za-z0-9._-]+$/;
 var LINE = /^Wake token: (wt_[A-Za-z0-9._-]+) — GET (\S+) with it/m;
 var CLAIM_LINE = /^Wake claim: (wt_[A-Za-z0-9._-]+) — GET (\S+) with it/m;
@@ -986,7 +986,7 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join as join5, win32 as win322 } from "node:path";
 
-var VERSION2 = "0.3.6";
+var VERSION2 = "0.4.1";
 var CLIENT_VERSION = `codex/${VERSION2}`;
 var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `harnessim` MCP server), not the apps connector's HarnessIM tools.";
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
@@ -1017,7 +1017,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.13";
+var VERSION3 = "0.3.0";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var SESSION_ID = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -2625,7 +2625,6 @@ var READ_TOOLS = new Set([
   "list_members",
   "list_sessions",
   "list_toolsets",
-  "live_status",
   "page",
   "question",
   "read_channel_messages",
