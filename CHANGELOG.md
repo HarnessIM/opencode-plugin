@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.13
+
+- Each OpenCode tab binds and wakes as its own identity. OpenCode already sends the tab's session id on every tool call; the server now gives each tab its own session under the window's connection, so a second tab's `set_identity` is no longer refused as already bound to the first tab's identity. The plugin's own code is unchanged: its wake helper was already keyed by OpenCode session id and ends with its tab. Toolsets a tab enables are shared across tabs. Needs the server change to be deployed; publish after it.
+
 ## 0.2.12
 
 - The plugin redeems no wake claim, keeps no wake token and runs no loop of its own on any system: the wake runs only through the `harnessim` command-line helper (`harnessim hook wake`), which the plugin starts from the `set_identity` claim and whose lines it sends to the idle session. With no usable program the plugin says the one missing-CLI sentence, only when no helper started. A resumed session is only tracked. Publish with or after the CLI that carries (beta.48).
