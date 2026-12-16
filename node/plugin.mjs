@@ -479,7 +479,7 @@ class WakeClient {
   }
 }
 
-var VERSION = "0.17.2";
+var VERSION = "0.17.5";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 async function heldWake(deps, sessionId) {
@@ -1066,6 +1066,166 @@ function noteTurn(dataDir, sessionId, now = Date.now()) {
   } catch {}
 }
 
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { mkdirSync as mkdirSync3 } from "node:fs";
+import { win32 } from "node:path";
+var WIN_START_READ_MS = 4000;
+var WIN_START_KEEP_MS = 28800000;
+var WIN_START_RETRY_MS = 1e4;
+var STORE_MAX = 32;
+var TICKS_AT_UNIX_EPOCH = 621355968000000000n;
+var TICKS_PER_SECOND = 10000000n;
+var UTC_TICKS = /^\d{1,19}$/;
+var WIN_UTC_KIND = "winu";
+var START_SLACK_S = 2;
+var NO_CLI_WAKE = "HarnessIM: messages will not wake this session, because the HarnessIM CLI is missing or too old. Ask the operator to install or update the HarnessIM CLI.";
+function ownLoopAllowed(platform = process.platform) {
+  return platform !== "win32";
+}
+function utcTicksToEpoch(ticks) {
+  if (!UTC_TICKS.test(ticks))
+    return;
+  const seconds = (BigInt(ticks) - TICKS_AT_UNIX_EPOCH) / TICKS_PER_SECOND;
+  return seconds > 0n ? Number(seconds) : undefined;
+}
+var DRIVE_ABSOLUTE = /^[A-Za-z]:[\\/]/;
+function windowsStartStore(env) {
+  const local = env["LOCALAPPDATA"];
+  if (local === undefined || !DRIVE_ABSOLUTE.test(local))
+    return;
+  const folder = win32.join(local, "harnessim-plugins");
+  const file = win32.join(folder, "win-start.json");
+  return {
+    load() {
+      const raw = readJson(file);
+      const out = {};
+      if (typeof raw !== "object" || raw === null)
+        return out;
+      for (const [pid, entry] of Object.entries(raw).slice(0, STORE_MAX)) {
+        const kept = entry;
+        if (/^\d{1,10}$/.test(pid) && typeof kept?.at === "number" && Number.isFinite(kept.at) && (kept.value === null || typeof kept.value === "string" && utcTicksToEpoch(kept.value) !== undefined))
+          out[pid] = { at: kept.at, value: kept.value };
+      }
+      return out;
+    },
+    save(entries) {
+      try {
+        mkdirSync3(folder, { recursive: true });
+        writeJsonAtomic(file, entries);
+      } catch {}
+    }
+  };
+}
+function runPowerShell(shell, script) {
+  return execFileSync2(shell, ["-NoProfile", "-NonInteractive", "-Command", script], {
+    encoding: "utf8",
+    timeout: WIN_START_READ_MS,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"]
+  });
+}
+function realSeams() {
+  const store = windowsStartStore(process.env);
+  return {
+    env: process.env,
+    run: runPowerShell,
+    now: () => Date.now(),
+    ...store === undefined ? {} : { store }
+  };
+}
+function localPowerShell(env) {
+  const shell = powershellPath(env);
+  return shell !== undefined && DRIVE_ABSOLUTE.test(shell) ? shell : undefined;
+}
+function createWindowsStartReader(seams = realSeams()) {
+  const found = new Map;
+  const missed = new Map;
+  return (pid, agrees) => {
+    if (!Number.isSafeInteger(pid) || pid <= 0)
+      return;
+    const now = seams.now();
+    let reread = false;
+    const kept = found.get(pid);
+    if (kept !== undefined && now - kept.at < WIN_START_KEEP_MS) {
+      if (agrees === undefined || agrees(kept.value))
+        return kept.value;
+      reread = true;
+    }
+    found.delete(pid);
+    const failed = missed.get(pid);
+    if (!reread && failed !== undefined && now - failed < WIN_START_RETRY_MS)
+      return;
+    const disk = seams.store?.load() ?? {};
+    const old = disk[String(pid)];
+    if (!reread && old !== undefined && old.at <= now) {
+      if (old.value !== null && now - old.at < WIN_START_KEEP_MS) {
+        const value = `${WIN_UTC_KIND}:${old.value}`;
+        if (agrees === undefined || agrees(value)) {
+          found.set(pid, { at: old.at, value });
+          return value;
+        }
+        reread = true;
+      } else if (old.value === null && now - old.at < WIN_START_RETRY_MS) {
+        missed.set(pid, old.at);
+        return;
+      }
+    }
+    missed.set(pid, now);
+    const remember = (value) => {
+      if (seams.store === undefined)
+        return;
+      const next = {};
+      for (const [key, entry] of Object.entries(disk))
+        if (entry.at <= now && now - entry.at < WIN_START_KEEP_MS)
+          next[key] = entry;
+      next[String(pid)] = { at: now, value };
+      const keys = Object.keys(next);
+      for (const key of keys.slice(0, Math.max(0, keys.length - STORE_MAX)))
+        delete next[key];
+      seams.store.save(next);
+    };
+    const shell = localPowerShell(seams.env);
+    if (shell === undefined)
+      return;
+    try {
+      const out = seams.run(shell, `Get-Process -Id ${pid} -ErrorAction SilentlyContinue | ForEach-Object { $_.StartTime.ToUniversalTime().Ticks }`).trim();
+      if (utcTicksToEpoch(out) === undefined) {
+        remember(null);
+        return;
+      }
+      const value = `${WIN_UTC_KIND}:${out}`;
+      found.set(pid, { at: now, value });
+      missed.delete(pid);
+      remember(out);
+      return value;
+    } catch {
+      remember(null);
+      return;
+    }
+  };
+}
+var windowsFreshStart = createWindowsStartReader();
+function freshProcessStart(pid, recorded) {
+  if (process.platform !== "win32")
+    return processStart(pid);
+  const agrees = recorded === undefined ? undefined : (value) => {
+    const at = utcTicksToEpoch(value.slice(WIN_UTC_KIND.length + 1));
+    return at !== undefined && Math.abs(at - recorded) <= START_SLACK_S;
+  };
+  return windowsFreshStart(pid, agrees);
+}
+function inWindowsProfile(path, env, home) {
+  const base = [env["LOCALAPPDATA"], env["USERPROFILE"], home];
+  for (const root of base) {
+    if (root === undefined || !/^[A-Za-z]:[\\/]/.test(root))
+      continue;
+    const inside = win32.relative(win32.resolve(root), win32.resolve(path));
+    if (inside !== "" && !inside.startsWith("..") && !win32.isAbsolute(inside))
+      return true;
+  }
+  return false;
+}
+
 var DEAD_SLEEP_MS = 30000;
 var DOWN_AFTER_FAILURES = 5;
 var DOWN_AFTER_MS = 180000;
@@ -1104,7 +1264,7 @@ import {
   closeSync,
   fchmodSync,
   fstatSync,
-  mkdirSync as mkdirSync3,
+  mkdirSync as mkdirSync4,
   openSync,
   readFileSync as readFileSync3,
   writeFileSync as writeFileSync2,
@@ -1158,7 +1318,7 @@ function dbg(deps, step, fields = {}) {
   if (!debugOn(deps.env))
     return;
   try {
-    mkdirSync3(deps.dataDir, { recursive: true, mode: 448 });
+    mkdirSync4(deps.dataDir, { recursive: true, mode: 448 });
     const path = join4(deps.dataDir, DEBUG_FILE);
     const fd = openSync(path, "a", 384);
     try {
@@ -1303,7 +1463,7 @@ import {
   closeSync as closeSync2,
   fstatSync as fstatSync2,
   fchmodSync as fchmodSync2,
-  mkdirSync as mkdirSync4,
+  mkdirSync as mkdirSync5,
   openSync as openSync2,
   readFileSync as readFileSync4,
   readSync,
@@ -1319,7 +1479,7 @@ var traces = new WeakMap;
 var safeTool = (tool) => typeof tool === "string" && TOOL_TEXT.test(tool) ? tool : undefined;
 function appendWaitingLog(dataDir, line) {
   try {
-    mkdirSync4(dataDir, { recursive: true, mode: 448 });
+    mkdirSync5(dataDir, { recursive: true, mode: 448 });
     const path = join6(dataDir, LOG_FILE);
     const fd = openSync2(path, "a", 384);
     try {
@@ -1354,9 +1514,9 @@ import {
 } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join as join7, win32 } from "node:path";
+import { delimiter, isAbsolute, join as join7, win32 as win322 } from "node:path";
 
-var VERSION2 = "0.3.1";
+var VERSION2 = "0.3.3";
 var CLIENT_VERSION = `codex/${VERSION2}`;
 var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `harnessim` MCP server), not the apps connector's HarnessIM tools.";
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
@@ -1387,7 +1547,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.2.9";
+var VERSION3 = "0.2.10";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var TIER = "opencode-companion";
@@ -1497,14 +1657,14 @@ function windowsCli(env, probe) {
     dirs.push(`${local}\\Programs\\harnessim-cli`);
   for (const entry of (env["Path"] ?? env["PATH"] ?? "").split(";"))
     dirs.push(entry.trim().replace(/^"|"$/g, ""));
-  const here = probe.cwd !== undefined && WIN_ABSOLUTE.test(probe.cwd) ? win32.resolve(probe.cwd).toLowerCase() : undefined;
+  const here = probe.cwd !== undefined && WIN_ABSOLUTE.test(probe.cwd) ? win322.resolve(probe.cwd).toLowerCase() : undefined;
   for (const dir of dirs) {
     if (!WIN_ABSOLUTE.test(dir))
       continue;
-    const folder = win32.resolve(dir);
+    const folder = win322.resolve(dir);
     if (here !== undefined && folder.toLowerCase() === here)
       continue;
-    const path = win32.join(folder, "harnessim.exe");
+    const path = win322.join(folder, "harnessim.exe");
     if (probe.isFile(path))
       return path;
   }
@@ -1651,10 +1811,12 @@ function readBoot() {
     return;
   }
 }
-function startEpoch(pid, start = processStart, boot = readBoot) {
+function startEpoch(pid, start = freshProcessStart, boot = readBoot) {
   const raw = start(pid);
   if (raw === undefined)
     return;
+  if (raw.startsWith(`${WIN_UTC_KIND}:`))
+    return utcTicksToEpoch(raw.slice(WIN_UTC_KIND.length + 1));
   if (raw.startsWith("proc:")) {
     const ticks = Number(raw.slice(5));
     const since = boot();
@@ -1687,7 +1849,10 @@ async function endpointToken(sessionKey, seams) {
     const dir = cliDataDir(seams.env, seams.platform, seams.home);
     if (dir === undefined)
       return;
-    const file = seams.readFile(join7(wakeSessionFolder(dir, sessionKey), "endpoint.json"));
+    const path = join7(wakeSessionFolder(dir, sessionKey), "endpoint.json");
+    if (seams.platform === "win32" && !inWindowsProfile(path, seams.env, seams.home))
+      return;
+    const file = seams.readFile(path);
     if (file === undefined)
       return;
     if (seams.platform !== "win32") {
@@ -1699,7 +1864,7 @@ async function endpointToken(sessionKey, seams) {
     const found = parseEndpoint(file.text);
     if (found === undefined)
       return;
-    const now = seams.startOf(found.pid);
+    const now = seams.startOf(found.pid, found.started);
     if (now === undefined || Math.abs(now - found.started) > ENDPOINT_START_SLACK_S)
       return;
     const answer = await seams.connect(found.port, `${found.key} TOKEN
@@ -1770,7 +1935,7 @@ function realEndpointSeams(env = process.env) {
     home: env["HOME"] ?? env["USERPROFILE"] ?? homedir(),
     ...typeof process.getuid === "function" ? { uid: process.getuid() } : {},
     readFile: readPrivateFile,
-    startOf: (pid) => startEpoch(pid),
+    startOf: (pid, recorded) => startEpoch(pid, (at) => freshProcessStart(at, recorded)),
     connect: connectOnce
   };
 }
@@ -2122,6 +2287,7 @@ function createCore(options) {
   const pause = options.pause ?? abortableSleep;
   const proc = currentProcess(deps.pidStart, options.alive, options.self);
   const fetchToken = options.endpointToken ?? ((key) => endpointToken(key, realEndpointSeams(deps.env)));
+  const own = ownLoopAllowed(options.platform);
   let stopped = false;
   const clock = () => deps.now?.() ?? Date.now();
   const touch = (id, change) => {
@@ -2208,7 +2374,7 @@ function createCore(options) {
   }
   function startLoop(id) {
     const found = tracks.get(id);
-    if (stopped || !found || found.loop)
+    if (stopped || !own || !found || found.loop)
       return;
     if (!loadState(deps.dataDir, id).wake?.token)
       return;
@@ -2577,7 +2743,7 @@ function createCore(options) {
     }
   }
   function resume() {
-    if (stopped)
+    if (stopped || !own)
       return;
     let names;
     try {
@@ -2648,7 +2814,7 @@ function createCore(options) {
     register(id, undefined, false);
     const claim = wakeFromSetIdentity(response) ? undefined : claimFromSetIdentity(response);
     const helped = claim !== undefined && options.cli !== undefined ? await startHelper(id, identity, claim) : false;
-    const grant = helped ? undefined : onBase(await wakeGrantFromSetIdentity(response, {
+    const grant = helped || !own ? undefined : onBase(await wakeGrantFromSetIdentity(response, {
       ...deps.fetch ? { fetch: deps.fetch } : {},
       fallbackUrl: `${loadConfig(deps.env).baseUrl}/wake`
     }));
@@ -2664,7 +2830,7 @@ function createCore(options) {
     let kept = false;
     updateState(deps.dataDir, id, (state) => {
       const before = state.identity;
-      const alive = state.wake?.token !== undefined && !state.wake.dead;
+      const alive = own && state.wake?.token !== undefined && !state.wake.dead;
       const same = before?.id === identity.id && !state.identityLost;
       state.identity = { ...identity, source: "set_identity", at };
       delete state.identityLost;
@@ -2691,6 +2857,12 @@ function createCore(options) {
     const failed = !grant && !helped && claimFromSetIdentity(response) ? ":claim_failed" : "";
     say(id, "SetIdentity", grant ? "bound" : helped ? "bound_cli" : `${kept ? "rearmed" : "no_wake"}${failed}`, tool);
     const who = `@${identity.name} (${identity.id})`;
+    if (!own && !helped) {
+      const found = tracks.get(id);
+      if (found)
+        found.noCliTold = true;
+      return `${boundNotice(who)} ${NO_CLI_WAKE}`;
+    }
     return grant || kept || helped ? boundNotice(who) : noWakeTokenNotice(who);
   }
   function claimUrlOf(claim) {
@@ -2706,8 +2878,6 @@ function createCore(options) {
     const found = tracks.get(id);
     const name = identity.name.replace(/\s+/g, " ").trim();
     if (stopped || !cli || !found || name === "")
-      return false;
-    if (cli.platform === "win32")
       return false;
     const old = found.helper;
     if (old) {
@@ -2742,6 +2912,7 @@ function createCore(options) {
     });
     const helper = { child, at: clock(), claim, exited };
     found.helper = helper;
+    delete found.noCliTold;
     child.onLine((line) => onHelperLine(id, helper, line));
     child.onExit((code) => {
       settle();
@@ -2828,14 +2999,21 @@ ${text}` : text;
     const refused = code === 4;
     const unsupported = code === null || code === 1 || code === 2 || code === 0 && age < QUICK_EXIT_MS;
     if ((refused || unsupported) && age < CLAIM_WINDOW_MS) {
-      ownLoopFor(id, claim);
+      if (own)
+        ownLoopFor(id, claim);
+      else {
+        if (refused)
+          owe(id, LIVE_REFUSED_NOTICE, "claim_refused");
+        owe(id, NO_CLI_WAKE, "no_cli");
+        found.noCliTold = true;
+      }
       return;
     }
     owe(id, code === 0 ? LIVE_OFF_NOTICE : LIVE_REFUSED_NOTICE, "helper_not_started");
   }
   async function ownLoopFor(id, claim) {
     const found = tracks.get(id);
-    if (stopped || !found || found.helper)
+    if (stopped || !own || !found || found.helper)
       return;
     const before = loadState(deps.dataDir, id).wake?.token;
     const grant = onBase(await redeemWakeClaim(claim, {
@@ -2936,6 +3114,15 @@ ${text}` : text;
   async function prepare(id, found) {
     if (lineFromPending(id, found))
       return;
+    if (!own) {
+      if (found.helper)
+        await helperCheck(id, found);
+      else if (!found.noCliTold && loadState(deps.dataDir, id).identity !== undefined) {
+        found.noCliTold = true;
+        found.line = NO_CLI_WAKE;
+      }
+      return;
+    }
     if (!loadState(deps.dataDir, id).wake) {
       if (found.helper)
         await helperCheck(id, found);
@@ -2957,7 +3144,7 @@ ${text}` : text;
       found.line = `HarnessIM: ${result.toolsUpdate}`;
   }
   function bound(id) {
-    return Boolean(loadState(deps.dataDir, id).wake?.token) || Boolean(tracks.get(id)?.helper);
+    return own && Boolean(loadState(deps.dataDir, id).wake?.token) || Boolean(tracks.get(id)?.helper);
   }
   function noteModel(id, model) {
     if (stopped || typeof model !== "string")
@@ -2996,9 +3183,9 @@ ${text}` : text;
     try {
       const state = loadState(deps.dataDir, id);
       let line;
-      if ((!state.wake || state.wake.dead) && !tracks.get(id)?.helper) {
+      if ((!own || !state.wake || state.wake.dead) && !tracks.get(id)?.helper) {
         const hint = resolveIdentity(undefined, findProjectFile(cwdOf(id))?.file, loadDepsConfig(deps));
-        line = hint ? `${NOT_WATCHING} This project's identity is ${describeIdentity(hint)}.` : NOT_WATCHING;
+        line = !own && state.identity !== undefined ? NO_CLI_WAKE : hint ? `${NOT_WATCHING} This project's identity is ${describeIdentity(hint)}.` : NOT_WATCHING;
       } else {
         line = `HarnessIM: watching for ${wakeNotice(state.identity).identity}. ${WAKE_ONLY}`;
       }
@@ -3124,7 +3311,7 @@ function partsText(parts) {
 `);
 }
 
-import { execFileSync as execFileSync2 } from "node:child_process";
+import { execFileSync as execFileSync3 } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   closeSync as closeSync4,
@@ -3132,7 +3319,7 @@ import {
   fchmodSync as fchmodSync3,
   fstatSync as fstatSync4,
   linkSync,
-  mkdirSync as mkdirSync5,
+  mkdirSync as mkdirSync6,
   openSync as openSync4,
   readSync as readSync2,
   renameSync as renameSync2,
@@ -3141,7 +3328,7 @@ import {
   writeSync as writeSync3
 } from "node:fs";
 import { release } from "node:os";
-import { dirname as dirname2, isAbsolute as isAbsolute2, join as join10, win32 as win322 } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute2, join as join10, win32 as win323 } from "node:path";
 var INSTALL_HEADER = "X-HarnessIM-Install";
 var OS_HEADER = "X-HarnessIM-Client-OS";
 var INSTALL_FILE = "install-id";
@@ -3179,7 +3366,7 @@ function realDeps() {
     osRelease: release,
     readText: readSmallFile,
     createPrivate: (path, text, replace = false) => {
-      mkdirSync5(dirname2(path), { recursive: true });
+      mkdirSync6(dirname2(path), { recursive: true });
       const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
       const fd = openSync4(tmp, "wx", 384);
       try {
@@ -3204,7 +3391,7 @@ function realDeps() {
         } catch {}
       }
     },
-    exec: (file, args) => execFileSync2(file, args, {
+    exec: (file, args) => execFileSync3(file, args, {
       encoding: "utf8",
       timeout: 2000,
       stdio: ["ignore", "pipe", "ignore"]
@@ -3217,7 +3404,7 @@ function realDeps() {
         return false;
       }
     },
-    execHost: (file, args, timeoutMs) => execFileSync2(file, args, {
+    execHost: (file, args, timeoutMs) => execFileSync3(file, args, {
       encoding: "utf8",
       timeout: timeoutMs,
       maxBuffer: READ_MAX,

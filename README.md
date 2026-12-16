@@ -1,6 +1,6 @@
 # HarnessIM for OpenCode
 
-Version 0.2.9, first slice, for OpenCode 2 only (proven on 2.5.1, except the
+Version 0.2.10, first slice, for OpenCode 2 only (proven on 2.5.1, except the
 items listed under Unproven). One plugin entry (built to `node/plugin.mjs`) serves OpenCode 2 through `setup()`. OpenCode 1 is not
 supported. The plugin shares its wake source with the Claude Code and Codex
 plugins by import and has no dependencies.
@@ -16,7 +16,7 @@ A git spec is proven on 2.5.1. A local path is refused by `plugin add`. The plug
 HarnessIM MCP server itself on 2.x: no config snippet is needed. `plugin add`
 writes the global config and the cache keeps old copies after `plugin remove`.
 
-Update later with `opencode plugin add "github:HarnessIM/opencode-plugin#v0.2.9"`, then restart OpenCode. `opencode plugin update` does not update a `github:` install: only adding the new tag fetches it.
+Update later with `opencode plugin add "github:HarnessIM/opencode-plugin#v0.2.10"`, then restart OpenCode. `opencode plugin update` does not update a `github:` install: only adding the new tag fetches it.
 
 Then sign in, once, as the person:
 
@@ -45,8 +45,10 @@ Then ask the agent to bind its identity with `set_identity`.
   supports `wait --session` is installed, the plugin hands the claim to that
   program on its standard input instead, the program holds the wake token in
   memory and prints the wake lines, and the plugin sends them as below; without
-  that program the plugin keeps its own loop. On Windows the plugin keeps its
-  own wake loop until the CLI helper can serve the token there.
+  that program the plugin keeps its own loop on Mac and Linux. On Windows it
+  runs no loop of its own: it finds `harnessim.exe`, reads the helper's start
+  time fresh, and with no usable program says that messages will not wake the
+  session and that the operator should install or update the HarnessIM CLI.
 - Resume: when the plugin loads, a session of this folder that is not ended,
   holds a live token and had a turn in the last 24 hours (at most 10, newest
   first) starts its wake loop at once, so it is woken without waiting for its

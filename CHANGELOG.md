@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.10
+
+- On Windows the plugin now starts the `harnessim` command-line helper for a session, as on Mac and Linux, and reads the helper's wake token from its local endpoint. It reads the helper's process start time fresh on Windows and trusts the endpoint only while that pid still has the recorded start. On Windows the plugin runs no wake loop of its own: with no program, an old one or a refusal it redeems nothing, saves no token and starts no loop, and says once, in the line it already uses for the wake state, that messages will not wake the session and that the operator should install or update the HarnessIM CLI. What turns a helper line into a turn stays. Mac and Linux keep their own loop as the fallback. Built, not run.
+
 ## 0.2.9
 
 - On a slow connection the plugin's own fallback for starting live delivery now waits up to 20 seconds for the server's answer instead of 5. This fallback runs when the command-line helper could not start the session's wake, for example when it gave up on a slow link, and on a link where the server took 4 to 6 seconds per request it used to give up before the answer came, so the session was told that live delivery did not start. If the session was ended or taken over, or got another wake, while the plugin waited, a late answer is ignored: it saves no token and starts no loop. It still makes one attempt only: a refused or timed-out answer is never retried with the same one-time claim. The wait happens in the background, so it never holds up a tool result or a model turn, and the inline redeem on the tool path keeps its 5 seconds. Nothing else changed: the taken-over sentence, its delivery and its wording are as in 0.2.8.
