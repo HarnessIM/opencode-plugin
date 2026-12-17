@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+- The plugin's MCP server is named `im`, as Claude's is: the snippet names it, the plugin registers it under `im`, and `set_identity` is read from `im_set_identity`. An install that holds the server as `harnessim` keeps working with no second server and gets its headers as before (both names are read); rename `mcp.harnessim` to `mcp.im` in `opencode.json` and run `opencode mcp auth im` once to move it.
+
 ## 0.3.2
 
 - A session another session took over stays silent after its one sentence: it no longer adds the missing-CLI sentence before its next turn.

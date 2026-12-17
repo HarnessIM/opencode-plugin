@@ -1,6 +1,6 @@
 # HarnessIM for OpenCode
 
-Version 0.3.2, first slice, for OpenCode 2 only (proven on 2.5.1, except the
+Version 0.3.3, first slice, for OpenCode 2 only (proven on 2.5.1, except the
 items listed under Unproven). One plugin entry (built to `node/plugin.mjs`) serves OpenCode 2 through `setup()`. OpenCode 1 is not
 supported. The plugin shares its wake source with the Claude Code and Codex
 plugins by import and has no dependencies.
@@ -16,15 +16,15 @@ A git spec is proven on 2.5.1. A local path is refused by `plugin add`. The plug
 HarnessIM MCP server itself on 2.x: no config snippet is needed. `plugin add`
 writes the global config and the cache keeps old copies after `plugin remove`.
 
-Update later with `opencode plugin add "github:HarnessIM/opencode-plugin#v0.3.2"`, then restart OpenCode. `opencode plugin update` does not update a `github:` install: only adding the new tag fetches it.
+Update later with `opencode plugin add "github:HarnessIM/opencode-plugin#v0.3.3"`, then restart OpenCode. `opencode plugin update` does not update a `github:` install: only adding the new tag fetches it.
 
 Then sign in, once, as the person:
 
 ```sh
-opencode mcp auth harnessim
+opencode mcp auth im
 ```
 
-Name the server `harnessim`: the plugin finds `set_identity` by that name.
+Name the server `im`: the plugin finds `set_identity` by that name. An install from before 0.3.3 holds the server under the name `harnessim`; it keeps working (the plugin knows both names and adds no second server), and to move it to the new name rename the key `mcp.harnessim` to `mcp.im` in your `opencode.json`, then run `opencode mcp auth im` once.
 Then ask the agent to bind its identity with `set_identity`.
 
 ## What it does
@@ -35,7 +35,7 @@ Then ask the agent to bind its identity with `set_identity`.
   `~/.local/share/opencode/harnessim-opencode` (`XDG_DATA_HOME` is honoured)
   with client `opencode`, the plugin version and the OpenCode version.
 - Identity: the after-tool hook reads the result of the tool named exactly
-  `harnessim_set_identity` (the server named `harnessim`; a tool of any other
+  `im_set_identity` (the server named `im`, or `harnessim` before 0.3.3; a tool of any other
   server is ignored) and keeps the identity in `state.json` (mode 0600). The
   plugin runs no wake loop of its own and keeps no wake token on any system:
   when the answer carries a one-time wake claim and the `harnessim`
@@ -57,7 +57,7 @@ Then ask the agent to bind its identity with `set_identity`.
 - Before a turn: the line the Codex plugin adds to a prompt. The `prompt` hook
   checks, the `context` hook adds the line (proven to reach the model).
 - MCP server: it is added with `ctx.mcp.transform` and `reload`, only when no
-  server named `harnessim` exists yet; a server you configured under that name
+  server named `im` or `harnessim` exists yet; a server you configured under either name
   is never replaced, and no other server is touched. The server it adds
   carries the headers `X-HarnessIM-Plugin`, `X-HarnessIM-Install` and
   `X-HarnessIM-Client-OS`. No wake token and no host token is ever sent this
@@ -99,7 +99,7 @@ hook, so the wake's own acknowledgement never arrives there; on 2.x the plugin
 records it when the synthetic send resolves (the record is diagnostic: no send
 decision reads it).
 
-Unproven: the HarnessIM sign-in in the browser (`opencode mcp auth harnessim`;
+Unproven: the HarnessIM sign-in in the browser (`opencode mcp auth im`;
 the proof used an API key); a wake arriving while the person types; the resume
 at load (built, not run); Windows and macOS; that the server's update line is
 read from the wake answer and reaches the model (built, not run); the terminal

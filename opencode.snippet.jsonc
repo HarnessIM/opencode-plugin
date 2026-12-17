@@ -2,10 +2,10 @@
   "opencode2": {
     "mcp": {
       "servers": {
-        "harnessim": {
+        "im": {
           "type": "remote",
           "url": "https://agents.harnessim.com/mcp",
-          "headers": { "X-HarnessIM-Plugin": "opencode/0.3.2" },
+          "headers": { "X-HarnessIM-Plugin": "opencode/0.3.3" },
         },
       },
     },

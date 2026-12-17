@@ -989,9 +989,9 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join as join5, win32 as win322 } from "node:path";
 
-var VERSION2 = "0.4.2";
+var VERSION2 = "0.4.3";
 var CLIENT_VERSION = `codex/${VERSION2}`;
-var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `harnessim` MCP server), not the apps connector's HarnessIM tools.";
+var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `im` MCP server), not the apps connector's HarnessIM tools.";
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
 var QUEUE_PROMPT = `${READ_HINT} ${WAKE_LIMITS}`;
 var WAKE_MARKER = "Wake id: ";
@@ -1020,11 +1020,11 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.3.2";
+var VERSION3 = "0.3.3";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var SESSION_ID = /^[A-Za-z0-9_.-]{1,128}$/;
-var SET_IDENTITY_TOOL = /^harnessim_set_identity$/;
+var SET_IDENTITY_TOOL = /^(?:im|harnessim)_set_identity$/;
 function dataDirectory(env = process.env) {
   const share = env.XDG_DATA_HOME && env.XDG_DATA_HOME.length > 0 ? env.XDG_DATA_HOME : join5(homedir(), ".local", "share");
   return join5(share, "opencode", "harnessim-opencode");
@@ -2594,7 +2594,12 @@ function addToConfigServer(config, add, env) {
   const mcp = config.mcp;
   if (mcp === null || typeof mcp !== "object")
     return;
-  const entry = mcp["harnessim"];
+  for (const name of SERVER_NAMES)
+    addToServer(mcp, name, add, env);
+}
+var SERVER_NAMES = ["im", "harnessim"];
+function addToServer(mcp, name, add, env) {
+  const entry = mcp[name];
   if (entry === null || typeof entry !== "object")
     return;
   const server = entry;
@@ -2998,7 +3003,16 @@ var INBOX_CANDIDATES = [
   fileURLToPath(new URL("../../instructions/inbox.md", import.meta.url))
 ];
 var INBOX = INBOX_CANDIDATES.find((path) => existsSync2(path)) ?? "";
-var cores = new Map;
+var REGISTRY = Symbol.for("harnessim.opencode.cores");
+var holder = globalThis;
+var cores = holder[REGISTRY] ??= new Map;
+function stopAll() {
+  for (const entry of cores.values())
+    entry.core.stop();
+  cores.clear();
+  watching?.watch.stop();
+  watching = undefined;
+}
 function readInbox() {
   try {
     return readFileSync6(INBOX, "utf8").trim() || undefined;
@@ -3026,9 +3040,12 @@ function guard(run) {
 }
 function coreFor(directory, options, wake, version, ackOnSend) {
   const existing = cores.get(directory);
-  if (existing)
-    return existing;
+  if (existing) {
+    existing.wake = wake;
+    return existing.core;
+  }
   const env = options.env ?? process.env;
+  const entry = { wake };
   const created = createCore({
     deps: {
       env,
@@ -3036,14 +3053,14 @@ function coreFor(directory, options, wake, version, ackOnSend) {
       cwd: directory,
       ...options.fetch ? { fetch: options.fetch } : {}
     },
-    wake,
+    wake: (id, text, description) => entry.wake(id, text, description),
     ...version ? { version } : {},
     ...ackOnSend ? { ackOnSend } : {},
     ...options.pause ? { pause: options.pause } : {},
     ...options.cli ? { cli: options.cli } : {},
     ...options.endpointToken ? { endpointToken: options.endpointToken } : {}
   });
-  cores.set(directory, created);
+  cores.set(directory, Object.assign(entry, { core: created }));
   return created;
 }
 var watching;
@@ -3053,17 +3070,11 @@ function watchClients(options) {
     return;
   watching?.watch.stop();
   const watch = createClientWatch(probe, () => {
-    for (const core of [...cores.values()])
-      core.endAll();
+    for (const entry of [...cores.values()])
+      entry.core.endAll();
   });
   watching = { probe, watch };
   watch.start();
-}
-function unwatchClients() {
-  if (cores.size > 0)
-    return;
-  watching?.watch.stop();
-  watching = undefined;
 }
 function handle(core, event) {
   if (event)
@@ -3146,9 +3157,7 @@ ${line}`;
         });
       },
       dispose: async () => {
-        core.stop();
-        cores.delete(directory);
-        unwatchClients();
+        return;
       }
     };
   };
@@ -3247,9 +3256,9 @@ function createSetup(options = {}) {
     try {
       const headers = connectHeaders(options.dataDir ?? dataDirectory(env), options.clientDeps);
       await ctx.mcp?.transform?.((editor) => {
-        if (typeof editor?.get !== "function" || editor.get("harnessim"))
+        if (typeof editor?.get !== "function" || SERVER_NAMES.some((name) => editor.get(name)))
           return;
-        editor.set("harnessim", { type: "remote", url, headers });
+        editor.set("im", { type: "remote", url, headers });
       });
       await ctx.mcp?.reload?.();
     } catch {}
@@ -3257,9 +3266,6 @@ function createSetup(options = {}) {
       stopped = true;
       attempt(() => iterator?.return?.());
       guard(() => relay.stop());
-      core.stop();
-      cores.delete(directory);
-      unwatchClients();
     };
   };
 }
@@ -3274,5 +3280,6 @@ var plugin_default = plugin;
 export {
   createServer,
   createSetup,
-  plugin_default as default
+  plugin_default as default,
+  stopAll
 };
