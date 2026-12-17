@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2
+
+- A session another session took over stays silent after its one sentence: it no longer adds the missing-CLI sentence before its next turn.
+- A permission wait cleared while its notice is still being sent is cleared once, not twice.
+
+## 0.3.1
+
+- A tool answer whose content refers back to itself is read as no text: it hung the plugin before.
+
 ## 0.3.0
 
 - No layout change: the plugin already ships one JavaScript file. It stays `node/plugin.mjs`, because OpenCode loads it through the package's `exports` as a plugin module (it has no hook, headers or wait job to run), the release tooling and the published repository name that path, and a proof on OpenCode 2.5.1 showed a plugin file's name decides whether it loads. Version raised with the other plugins.

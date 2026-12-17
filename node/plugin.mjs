@@ -206,18 +206,21 @@ function describeIdentity(identity) {
   const label = identity.name ? `@${identity.name}` : identity.id ?? "?";
   return identity.name && identity.id ? `${label} (${identity.id})` : label;
 }
-function toolText(response) {
+var TOOL_TEXT_DEPTH = 8;
+function toolText(response, depth = 0) {
   if (typeof response === "string")
     return response;
+  if (depth >= TOOL_TEXT_DEPTH)
+    return "";
   if (Array.isArray(response))
-    return response.map(toolText).join(`
+    return response.map((item) => toolText(item, depth + 1)).join(`
 `);
   if (response && typeof response === "object") {
     const r = response;
     if (typeof r.text === "string")
       return r.text;
     if (r.content !== undefined)
-      return toolText(r.content);
+      return toolText(r.content, depth + 1);
   }
   return "";
 }
@@ -986,7 +989,7 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join as join5, win32 as win322 } from "node:path";
 
-var VERSION2 = "0.4.1";
+var VERSION2 = "0.4.2";
 var CLIENT_VERSION = `codex/${VERSION2}`;
 var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `harnessim` MCP server), not the apps connector's HarnessIM tools.";
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
@@ -1017,7 +1020,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.3.0";
+var VERSION3 = "0.3.2";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var SESSION_ID = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -2249,6 +2252,8 @@ ${text}` : text;
   async function prepare(id, found) {
     if (lineFromPending(id, found))
       return;
+    if (readRuntime(deps.dataDir, id)?.ended)
+      return;
     if (found.helper)
       await helperCheck(id, found);
     else if (!found.noCliTold && loadState(deps.dataDir, id).identity !== undefined) {
@@ -2865,7 +2870,7 @@ function createRelay(options) {
       entry.abort.abort();
       last = entry;
     }
-    if (last === undefined)
+    if (last === undefined || last.noticing === true)
       return;
     for (const entry of open.values())
       if (entry.sessionId === sessionId)
@@ -2929,7 +2934,8 @@ function createRelay(options) {
     const entry = {
       sessionId: found.sessionId,
       ...kept ? { wake: kept } : {},
-      abort: new AbortController
+      abort: new AbortController,
+      noticing: true
     };
     open.set(found.requestId, entry);
     const first = found.resources[0];
@@ -2956,6 +2962,7 @@ function createRelay(options) {
       summary,
       ...options.reply === undefined ? {} : { request }
     }, NOTICE_BUDGET_MS);
+    entry.noticing = false;
     say(found.sessionId, told.ok ? "act=posted" : `act=refused ${told.status === "error" ? "error" : `http=${told.status}`}`);
     if (entry.abort.signal.aborted) {
       for (const other of open.values())
