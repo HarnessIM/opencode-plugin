@@ -496,7 +496,7 @@ class WakeClient {
   }
 }
 
-var VERSION = "0.20.1";
+var VERSION = "0.21.0";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 async function heldWake(deps, sessionId) {
@@ -989,7 +989,7 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join as join5, win32 as win322 } from "node:path";
 
-var VERSION2 = "0.4.3";
+var VERSION2 = "0.5.0";
 var CLIENT_VERSION = `codex/${VERSION2}`;
 var PLUGIN_TOOLS = "Use the HarnessIM plugin's tools (the `im` MCP server), not the apps connector's HarnessIM tools.";
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
@@ -1020,7 +1020,7 @@ function wakePrompt(wakeId, notice, identity, pluginTools = false) {
   return `${lead}${queuePrompt(identity, pluginTools)} ${WAKE_MARKER}${wakeId}`;
 }
 
-var VERSION3 = "0.3.3";
+var VERSION3 = "0.3.4";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION3}`;
 var SESSION_ID = /^[A-Za-z0-9_.-]{1,128}$/;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4
+
+- An idle folder's unload no longer ends its sessions' wake helpers: OpenCode unloads a folder's plugin while it is idle, and the plugin used to take its helpers down with it, so a session in that folder stopped waking. The helpers now stay up and the next load finds them.
+
 ## 0.3.3
 
 - The plugin's MCP server is named `im`, as Claude's is: the snippet names it, the plugin registers it under `im`, and `set_identity` is read from `im_set_identity`. An install that holds the server as `harnessim` keeps working with no second server and gets its headers as before (both names are read); rename `mcp.harnessim` to `mcp.im` in `opencode.json` and run `opencode mcp auth im` once to move it.
