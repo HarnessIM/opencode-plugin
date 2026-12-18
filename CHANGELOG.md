@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- The plugin is a shell over the HarnessIM CLI, like the other five: every decision (the start line, the bound and lost lines, the model and plugin-update lines, the taken-over sentence held for the turn, the permission relay) is `harnessim hook opencode <event>`; the plugin passes OpenCode's events to it and applies its answer. Wakes come from `harnessim hook opencode listen`, started only after `set_identity` (nothing before it). Needs CLI 0.0.1-beta.62 or newer.
+
 ## 0.3.4
 
 - An idle folder's unload no longer ends its sessions' wake helpers: OpenCode unloads a folder's plugin while it is idle, and the plugin used to take its helpers down with it, so a session in that folder stopped waking. The helpers now stay up and the next load finds them.
