@@ -404,12 +404,12 @@ function createWindowsStartReader(seams = realSeams()) {
 }
 var windowsFreshStart = createWindowsStartReader();
 
-var VERSION = "0.5.0";
+var VERSION = "0.6.0";
 var CLIENT_VERSION = `codex/${VERSION}`;
 var WAKE_LIMITS = "Read the relevant threads and reply only when useful and authorized by the user. Do not change the notification schedule.";
 var QUEUE_PROMPT = `${READ_HINT} ${WAKE_LIMITS}`;
 
-var VERSION2 = "0.4.0";
+var VERSION2 = "0.4.1";
 var CLIENT_NAME = "opencode";
 var CLIENT_VERSION2 = `${CLIENT_NAME}/${VERSION2}`;
 var SESSION_ID = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -417,8 +417,8 @@ function dataDirectory(env = process.env) {
   const share = env.XDG_DATA_HOME && env.XDG_DATA_HOME.length > 0 ? env.XDG_DATA_HOME : join2(homedir(), ".local", "share");
   return join2(share, "opencode", "harnessim-opencode");
 }
-var LINE_MAX = 500;
 var PENDING_BUFFER_MAX = 8192;
+var LINE_MAX = PENDING_BUFFER_MAX;
 var WIN_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/;
 var CLI_DIRS = ["HARNESSIM_CLI_DIR", "HARNESSIM_HOST_DIR"];
 function realProbe() {
@@ -527,8 +527,8 @@ function spawnWake(file, args, env) {
       buffer = "";
     for (const part of parts) {
       const text = part.trim();
-      if (text !== "")
-        lineCallback?.(text.slice(0, LINE_MAX));
+      if (text !== "" && text.length <= LINE_MAX)
+        lineCallback?.(text);
     }
   });
   child.stderr?.on("data", () => {
@@ -1017,28 +1017,34 @@ function cliCall(cli) {
       return done({});
     }
     let answer = {};
+    let settled = false;
+    const finish = (value) => {
+      if (settled)
+        return;
+      settled = true;
+      clearTimeout(timer);
+      done(value);
+    };
     const timer = setTimeout(() => {
       child.kill();
-      done({});
+      finish(answer);
     }, timeoutMs);
     child.onLine((line) => {
       try {
         const parsed = JSON.parse(line);
-        if (parsed !== null && typeof parsed === "object")
+        if (parsed !== null && typeof parsed === "object") {
           answer = parsed;
+          finish(answer);
+        }
       } catch {}
     });
-    child.onExit(() => {
-      clearTimeout(timer);
-      done(answer);
-    });
+    child.onExit(() => finish(answer));
     try {
       child.send(`${JSON.stringify(input)}
 `);
     } catch {
-      clearTimeout(timer);
       child.kill();
-      done({});
+      finish({});
     }
   });
 }
@@ -1047,7 +1053,18 @@ function createShell(options) {
   const tracks = new Map;
   const eventLog = new Map;
   const now = options.now ?? Date.now;
+  const retryMs = options.retryMs ?? RETRY_SEND_MS;
+  const retries = new Set;
   let stopped = false;
+  function step(id, event, status) {
+    if (options.dataDir)
+      logLine(options.dataDir, now(), {
+        event,
+        session: id,
+        bound: Boolean(tracks.get(id)?.listener),
+        status
+      });
+  }
   function track(id) {
     const found = tracks.get(id);
     if (found)
@@ -1061,14 +1078,17 @@ function createShell(options) {
     const waiting = found?.waiting;
     if (!found || !waiting || found.sending || stopped)
       return;
-    if (found.status !== "idle")
+    if (found.status !== "idle") {
+      step(id, "WakeWaiting", found.status);
       return;
+    }
     if (found.retryAt !== undefined && now() < found.retryAt)
       return;
     found.sending = true;
     found.status = "busy";
     try {
       await options.send()(id, waiting.text, waiting.description);
+      step(id, "WakeSent", "ok");
       if (found.waiting === waiting)
         delete found.waiting;
       delete found.retryAt;
@@ -1076,8 +1096,17 @@ function createShell(options) {
         return;
       });
     } catch {
+      step(id, "WakeSendFailed", "retry");
       found.status = "idle";
-      found.retryAt = now() + RETRY_SEND_MS;
+      found.retryAt = now() + retryMs;
+      const timer = setTimeout(() => {
+        retries.delete(timer);
+        if (tracks.get(id) === found)
+          delete found.retryAt;
+        flush(id);
+      }, retryMs);
+      timer.unref?.();
+      retries.add(timer);
     } finally {
       found.sending = false;
     }
@@ -1089,11 +1118,15 @@ function createShell(options) {
     try {
       parsed = JSON.parse(line);
     } catch {
+      step(id, "WakeHeard", "not_json");
       return;
     }
     const record = parsed;
-    if (typeof record?.wake !== "string" || record.wake === "")
+    if (typeof record?.wake !== "string" || record.wake === "") {
+      step(id, "WakeHeard", "no_wake");
       return;
+    }
+    step(id, "WakeHeard", "wake");
     track(id).waiting = {
       text: record.wake,
       ...typeof record.description === "string" ? { description: record.description } : {}
@@ -1107,8 +1140,10 @@ function createShell(options) {
     let child;
     try {
       const file = options.cli.find();
-      if (!file)
+      if (!file) {
+        step(id, "ListenStart", "no_cli");
         return;
+      }
       child = options.cli.spawn(file, [
         "hook",
         "opencode",
@@ -1117,11 +1152,14 @@ function createShell(options) {
         id
       ]);
     } catch {
+      step(id, "ListenStart", "spawn_failed");
       return;
     }
     found.listener = child;
+    step(id, "ListenStart", "ok");
     child.onLine((line) => heard(id, line));
-    child.onExit(() => {
+    child.onExit((code) => {
+      step(id, "ListenExit", code === null ? "none" : `${code}`);
       if (tracks.get(id)?.listener === child)
         delete found.listener;
     });
@@ -1251,6 +1289,9 @@ function createShell(options) {
     heard,
     stop() {
       stopped = true;
+      for (const timer of retries)
+        clearTimeout(timer);
+      retries.clear();
       for (const found of tracks.values())
         found.listener?.kill();
     }

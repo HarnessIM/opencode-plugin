@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- A wake reaches the session: every line from the HarnessIM command line was cut to 500 characters before it was read, and a wake line is longer, so it was dropped as unreadable and the session was never woken. Lines are now read whole, and one too long to read is dropped, never cut.
+- A session bound on Windows now starts its wake listener: the plugin takes the CLI's answer the moment it is read. When the bind started the computer's wake hub, the call's output stayed open and the plugin waited out its time limit, dropping the answer that told it to listen, so no message woke the session.
+- The plugin log names each step of a wake (the listener starting and ending, the wake heard, waiting for the session to be idle, the message sent or refused), outcomes only and never the text, so a session that is woken but does not answer shows where it stopped.
+- A message the session refused is tried again 10 seconds later by itself; before, it waited for the session's next event, which an idle session may never send.
+
 ## 0.4.0
 
 - The plugin is a shell over the HarnessIM CLI, like the other five: every decision (the start line, the bound and lost lines, the model and plugin-update lines, the taken-over sentence held for the turn, the permission relay) is `harnessim hook opencode <event>`; the plugin passes OpenCode's events to it and applies its answer. Wakes come from `harnessim hook opencode listen`, started only after `set_identity` (nothing before it). Needs CLI 0.0.1-beta.62 or newer.
