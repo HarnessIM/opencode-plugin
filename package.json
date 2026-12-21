@@ -1,0 +1,9 @@
+{
+  "name": "@harnessim/opencode-plugin",
+  "version": "0.0.1-beta.1",
+  "type": "module",
+  "exports": {
+    ".": "./plugin.mjs",
+    "./server": "./plugin.mjs"
+  }
+}
