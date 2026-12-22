@@ -5,7 +5,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.0.1-beta.1";
+const VERSION = "0.0.1-beta.2";
 const PLUGIN = `opencode/${VERSION}`;
 const SESSION = /^[A-Za-z0-9_.-]{1,128}$/;
 const SERVERS = ["im", "harnessim"];
@@ -25,8 +25,8 @@ const SCALE = (() => {
 const RESTART_MIN_MS = 1000 * SCALE;
 const RESTART_MAX_MS = 30000 * SCALE;
 const RESTART_RESET_MS = 60000 * SCALE;
-const QUICK_EXIT_MS = 5000 * SCALE;
-const QUICK_EXIT_MAX = 10;
+const NOTE_MS = 5000;
+const LOAD_GAPS_MS = [0, 5000 * SCALE, 10000 * SCALE, 30000 * SCALE];
 const INBOX = fileURLToPath(
   new URL("./instructions/inbox.md", import.meta.url),
 );
@@ -177,10 +177,24 @@ function listen(id) {
   const t = track(id);
   const file = findCli();
   if (t.listener || t.restart || !file) return;
-  t.quick = 0;
   t.delay = RESTART_MIN_MS;
+  delete t.final;
   start(id, t, file);
 }
+
+function retry(id, t, wait) {
+  t.restart = setTimeout(() => {
+    delete t.restart;
+    if (state.stopped || state.tracks.get(id) !== t || t.final) return;
+    const next = findCli();
+    if (next) start(id, t, next);
+    else retry(id, t, RESTART_MAX_MS);
+  }, wait);
+  t.restart.unref?.();
+}
+
+const note = (id, what, extra = {}) =>
+  void call("note", { session_id: id, what, ...extra }, NOTE_MS);
 
 function start(id, t, file) {
   const began = Date.now();
@@ -194,32 +208,33 @@ function start(id, t, file) {
   const reap = () => child.kill();
   process.once("exit", reap);
   let over = false;
-  const exited = () => {
+  const exited = (code, signal) => {
     if (over) return;
     over = true;
     process.removeListener("exit", reap);
     if (t.listener !== child) return;
     delete t.listener;
-    if (state.stopped || state.tracks.get(id) !== t) return;
     const ran = Date.now() - began;
+    const stays = !state.stopped && state.tracks.get(id) === t && !t.final;
+    note(id, "listener_exited", {
+      ...(typeof code === "number" ? { code } : {}),
+      ...(typeof signal === "string" ? { signal } : {}),
+      ran_ms: ran,
+    });
+    if (!stays) return;
     if (ran >= RESTART_RESET_MS) t.delay = RESTART_MIN_MS;
-    t.quick = ran < QUICK_EXIT_MS ? t.quick + 1 : 0;
-    if (t.quick >= QUICK_EXIT_MAX) return;
     const wait = t.delay;
     t.delay = Math.min(t.delay * 2, RESTART_MAX_MS);
-    t.restart = setTimeout(() => {
-      delete t.restart;
-      const next = findCli();
-      if (next && !state.stopped && state.tracks.get(id) === t)
-        start(id, t, next);
-    }, wait);
-    t.restart.unref?.();
+    note(id, "restart_scheduled", { delay_ms: Math.round(wait) });
+    retry(id, t, wait);
   };
-  child.on("error", exited);
-  child.on("exit", exited);
+  child.on("error", () => exited());
+  child.on("close", exited);
+  note(id, "listener_started");
   createInterface({ input: child.stdout }).on("line", (line) => {
     try {
       const wake = JSON.parse(line);
+      if (text(wake?.end)) t.final = wake.end;
       if (!text(wake?.wake)) return;
       t.waiting = { text: wake.wake, description: text(wake.description) };
       void flush(id);
@@ -229,9 +244,57 @@ function start(id, t, file) {
 
 function end(id) {
   const t = state.tracks.get(id);
+  if (t) note(id, "stopped");
   clearTimeout(t?.restart);
   t?.listener?.kill();
   state.tracks.delete(id);
+}
+
+async function want(id, t) {
+  if (t.listener || t.restart || t.asking) return;
+  t.asking = true;
+  try {
+    const answer = await call("idle", { session_id: id });
+    if (
+      answer.listen === true &&
+      !state.stopped &&
+      state.tracks.get(id) === t
+    ) {
+      note(id, "idle_start");
+      listen(id);
+    }
+  } finally {
+    delete t.asking;
+  }
+}
+
+const hosts = async (ctx, id) => {
+  try {
+    const got = record(await ctx.session?.get?.({ sessionID: id }));
+    if (!got || got.error) return false;
+    return !("data" in got) || record(got.data) !== undefined;
+  } catch {
+    return false;
+  }
+};
+
+async function adopt(ctx, over) {
+  for (const gap of LOAD_GAPS_MS) {
+    await new Promise((done) => setTimeout(done, gap).unref?.());
+    if (over()) return;
+    const answer = await call("bound", {});
+    const ids = Array.isArray(answer.sessions) ? answer.sessions : [];
+    for (const id of ids) {
+      if (typeof id !== "string" || !SESSION.test(id)) continue;
+      const known = state.tracks.get(id);
+      if (known?.listener || known?.restart || state.children.has(id)) continue;
+      if (!(await hosts(ctx, id)) || over()) continue;
+      const t = track(id);
+      if (!known) t.status = "idle";
+      note(id, "load_start");
+      listen(id);
+    }
+  }
 }
 
 function setIdle(id, idle) {
@@ -240,6 +303,7 @@ function setIdle(id, idle) {
   if (idle) {
     void call("clear", { session_id: id });
     void flush(id);
+    void want(id, t);
   }
 }
 
@@ -381,6 +445,7 @@ async function setup(ctx) {
     });
     if (answer.listen === true) listen(e.sessionID);
   });
+  void adopt(ctx, () => stopped).catch(() => {});
   try {
     const base = (
       text(process.env.HARNESSIM_MCP_URL) ?? "https://agents.harnessim.com"
